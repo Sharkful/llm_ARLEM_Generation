@@ -102,7 +102,7 @@ python "Code/Narration/bundle.py" validate "<Name>Lab.zip"
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
-Provisioning (models and textures for labs; so far the asset library, the plan and the molecule builder, #106-#108, #111):
+Provisioning (models and textures for labs; so far the asset library, the plan, the molecule builder, search and the composite builder, #106-#108, #110-#112):
 
 ```bash
 # --dry-run: audit + library lookup + reuse judge + describe and route (two LLM calls); builds nothing.
@@ -118,6 +118,11 @@ python "Code/Provisioning/molecule.py" "xenon tetrafluoride" --lone-pairs --out 
 # auto-pick, keep the top 10 (search_results.json); --no-vision (no key), --choose NAME=RANK, --save.
 python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>"
 python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>" --choose heartPrefab=2 --save
+# Assemble what a dry run routed to composite (and, with --from-search, what search found no match for):
+# an LLM part plan, built by code, reviewed by a vision call, repaired once (composite_results.json,
+# composite/<asset>/). --rebuild NAME builds an edited plan.json with no plan call; --no-review; --redo; --save.
+python "Code/Provisioning/build_composites.py" "Artifacts/Data/Provisioning/testing/<run>" --from-search
+python "Code/Provisioning/build_composites.py" "Artifacts/Data/Provisioning/testing/<run>" --rebuild heartPrefab --save
 ```
 
 Asset library:
@@ -472,6 +477,30 @@ not reused. Built so far:
   (`auto` / `reviewer`); `--choose NAME=RANK` re-picks with no new search; `--save` stores it.
   **`build_assets.py`**: builds a dry-run manifest's builder-routed assets into `<run>/built/`
   and `build_results.json`; `--save` stores them in the library with the lab's names as aliases.
+  It also holds what the stepping-stone CLIs share: `targets()`, `save()` (an entry is replaced
+  only when an older builder version made it, or, for a composite, a different plan) and
+  `swap_in()` (a finished folder replaces the earlier one, which comes back on failure).
+- **`composite.py`** + **`build_composites.py`** (#112): the assemble step, for models no
+  library, builder or search source has. One LLM call per asset returns a `CompositePlan`: up to
+  20 parts (sphere, ellipsoid, box, cylinder, capsule, cone, torus, `revolve` of a profile,
+  `extrude` of an outline, `sweep` of a tube along a path), each with a bounding-box size, color
+  and opacity, placed by a relation to another part or as a connector (`bond_between`); parts in
+  a `blend_group` melt into one organic surface (numpy distance fields, smooth union, marching
+  cubes, then split by nearest member so each part keeps its color and node); `cuts` subtract
+  shapes (cutaways, cross-sections; `manifold3d`). Flat strict schema, one validator, one reask.
+  Code builds the GLB (one named node and material per part, unit cube, triangle budget by
+  detail level, byte-identical for the same plan) and front / side / top / 3/4 pictures. A vision
+  call (`CompositeReview`: a verdict per must-be-right fact) reviews them; one repair call
+  follows a failed review or an unbuildable plan. Status `built` / `needs_review` / `failed`.
+  Defaults: Claude Sonnet 5.5 plans and repairs, Claude Haiku 5.5 reviews, each its own
+  `TrackedLLM`. `composite/<asset>/plan.json` is editable (`--rebuild`, no plan call); a redo or
+  rebuild that fails keeps the earlier result. `--save` uses `method="composite"`,
+  `builder_version` and the plan hash as `record_id`; a `needs_review` model is saved only when
+  `--only` names it (marked reviewed). Project-made models are stored as CC0-1.0 (an assumption
+  the owner still has to confirm).
+- **`render.py`**: the shared matplotlib renderer (painter's order, right-handed views, never
+  mirrored): `draw()` with the named views `front` / `side` / `top` / `three_quarter`, and the
+  molecule builder's `draw_thumbnail()` / `main_axes()`.
 - **`reuse.py`** (#108): the reuse judge, run before routing on assets with no name or alias
   hit. One LLM call per lab (`ReusePlan`) over a shortlist of reusable entries (whole library
   up to 200, else per-asset word matches): `reuse` an entry of the same kind (a model may add
@@ -491,8 +520,9 @@ not reused. Built so far:
   flagged asset is flagged too).
 - **`smoke_test.py`**: offline (mock download server, throwaway library, fake LLM, the
   real client against a mock Anthropic server, the molecule builder against a mock
-  PubChem, and search against mock Poly Haven / GitHub / NASA servers with a fake vision
-  ranker; never the real library).
+  PubChem, search against mock Poly Haven / GitHub / NASA servers with a fake vision
+  ranker, and the composite builder with a fake plan and review LLM plus the real client
+  against a mock Anthropic server; never the real library).
 
 
 

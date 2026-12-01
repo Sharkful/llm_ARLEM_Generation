@@ -81,9 +81,13 @@ MODEL_ROUTES = {
           "flat panel with text on it.",
     "search": "A recognizable real object or organism to find in free 3D model libraries: anatomy, "
               "cells, instruments, lab equipment, animals, plants, vehicles, tools, buildings.",
-    "composite": "Built from a few simple colored shapes (up to about 12) when it is simple enough and "
-                 "the other routes don't fit or a library is unlikely to have it. One shape alone is "
-                 "\"shape\", not composite.",
+    "composite": "Assembled by code from a plan of simple colored parts: basic shapes, profiles spun "
+                 "around an axis, outlines given depth and tubes along a path, which can melt into one "
+                 "smooth organic form and be cut open. For an object, an organism or a part of one at "
+                 "textbook-diagram quality, cutaways and cross-sections included (an enzyme drawn as a "
+                 "blob, a cell with its organelles, a lens, a gear, a cross-section of a volcano), when "
+                 "the other routes don't fit or a free library is unlikely to have it as this lab needs "
+                 "it. One shape alone is \"shape\", not composite.",
     **REVIEW_ROUTES,
 }
 TEXTURE_ROUTES = {

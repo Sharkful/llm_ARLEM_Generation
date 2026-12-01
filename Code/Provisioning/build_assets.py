@@ -93,25 +93,55 @@ def build_one(asset: dict, out_root: Path, folder_name: Optional[str] = None) ->
     return rec
 
 
+MADE_BY_CODE = ("builder", "composite")   # provenance methods whose entries carry a builder version
+
+
 def _keep_reason(existing: library.LibraryEntry, new: library.LibraryEntry) -> Optional[str]:
-    """Why the library's entry stays as it is ("same": made by this builder version),
-    or None when the new build replaces it: only an entry an older version of the same
-    builder made (an entry saved before versions were recorded counts as older), never
-    one a reviewer has reviewed, a newer one, or one no builder made."""
+    """Why the library's entry stays as it is ("same": made by this builder version,
+    and for a composite from the same part plan), or None when the new build replaces
+    it: only an entry an older version of the same builder made (an entry saved before
+    versions were recorded counts as older), or a composite made from a different plan
+    (its ``record_id`` is the plan's hash; a reviewer edited the plan); never a newer
+    one or one no builder made, and one a reviewer has reviewed only when the new build
+    is reviewed too (the owner accepted it)."""
     old, cur = existing.provenance, new.provenance
-    if old is None or old.method != "builder":
-        return "it wasn't made by a builder"
+    if old is None or old.method not in MADE_BY_CODE or old.method != cur.method:
+        return "it wasn't made by a builder" if cur.method == "builder" else \
+            f"it wasn't made by the {cur.builder} builder"
     if old.builder not in (None, cur.builder):
         return f"the {old.builder} builder made it"
     old_v, new_v = old.builder_version or 0, cur.builder_version or 0
-    if old_v == new_v:
+    other_plan = cur.method == "composite" and old.record_id != cur.record_id
+    if old_v == new_v and not other_plan:
         return "same"
     if old_v > new_v:
         return f"a newer builder version ({old_v}) made it than this one ({new_v})"
-    if existing.review == "reviewed":
+    if existing.review == "reviewed" and new.review != "reviewed":
+        what = f"version {new_v}" if old_v != new_v else "from a different plan"
         return (f"a reviewer reviewed it (made by builder version {old_v}; this build, "
-                f"version {new_v}, is in the run folder)")
+                f"{what}, is in the run folder)")
     return None
+
+
+def swap_in(new: Path, final: Path) -> None:
+    """Put the finished folder ``new`` in place of ``final``. The earlier folder moves
+    aside first and comes back if anything fails (e.g. a file of it is open in a viewer
+    on Windows), so it is never left half deleted; ``new`` is removed on failure."""
+    backup = final.parent / f".{final.name}.old"
+    shutil.rmtree(backup, ignore_errors=True)
+    moved = False
+    try:
+        if final.exists():
+            final.rename(backup)
+            moved = True
+        new.rename(final)
+    except BaseException:
+        if moved and not final.exists():
+            backup.rename(final)
+        shutil.rmtree(new, ignore_errors=True)
+        raise
+    if moved:
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def save(store: library.LocalFolderStore, rec: dict) -> None:

@@ -27,7 +27,7 @@ Per asset:
    unit cube, and check the triangle budget; if that fails, the next one that fits
    (up to ``FETCH_TRIES``). If the best that fits is only over the triangle budget:
    ``needs_simplifying``, with that candidate kept as ``pending`` for the simplify step
-   (#113). None fits: ``no_match`` (the composite builder, #112, or a reviewer takes over). ``--no-vision`` ranks by text only and picks nothing
+   (#113). None fits: ``no_match`` (``build_composites.py --from-search``, #112, or a reviewer takes over). ``--no-vision`` ranks by text only and picks nothing
    (``needs_review``).
 
 Output, in the run folder: ``search_results.json`` (rewritten after every asset: the
@@ -259,23 +259,7 @@ def prepare(cand: sources.Candidate, asset: dict, work: Path, out: Path, thumb: 
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)
         raise
-    # Swap in: the earlier pick moves aside first and comes back if anything fails (e.g. a
-    # file of it is open in a viewer on Windows), so it is never left half deleted.
-    backup = final.parent / f".{final.name}.old"
-    shutil.rmtree(backup, ignore_errors=True)
-    moved = False
-    try:
-        if final.exists():
-            final.rename(backup)
-            moved = True
-        out.rename(final)
-    except BaseException:
-        if moved and not final.exists():
-            backup.rename(final)
-        shutil.rmtree(out, ignore_errors=True)
-        raise
-    if moved:
-        shutil.rmtree(backup, ignore_errors=True)
+    build_assets.swap_in(out, final)   # the earlier pick comes back if this fails
     shutil.rmtree(work, ignore_errors=True)
     result["files"] = {role: final / p.name for role, p in result["files"].items()}
     return result
