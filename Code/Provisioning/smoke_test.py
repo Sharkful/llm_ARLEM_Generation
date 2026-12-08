@@ -44,8 +44,15 @@ vision ranker: collecting, the license / format / budget filters, the text pass,
 ranking checks, auto-pick, glTF to GLB, texture resizing, a Git LFS pointer, no match,
 text-only ranking, a reviewer's choice, resume, a model over budget, and --save.
 
+Part 8: the composite builder (#112) with a fake plan and review LLM: the plan's checks
+(every problem in one error), every shape and relation, connectors, blend groups, cuts,
+the triangle budget, byte-identical output, one named GLB node per part, the review's
+checks, and ``build_composites.py`` (review pass, repair, needs_review, a plan that
+can't be built, rerun, --redo, --rebuild from an edited plan, --from-search, --save with
+versioning, exit codes), then the real client against a mock Anthropic server.
+
 Requires the project venv (pydantic, Pillow; Part 5 also anthropic and instructor;
-Parts 6 and 7 trimesh and matplotlib).
+Parts 6 and 7 trimesh and matplotlib; Part 8 also manifold3d, scikit-image and shapely).
 Exit code 1 on any failure.
 """
 
@@ -2248,6 +2255,620 @@ def part7(tmp: Path) -> None:
         src.SOURCES["nasa"].__init__()
 
 
+# ── Part 8 ────────────────────────────────────────────────────────────
+
+
+def part8(tmp: Path) -> None:
+    print("Part 8: the composite builder (#112), with a fake plan and review LLM")
+    try:
+        import manifold3d  # noqa: F401
+        import numpy as np
+        import shapely  # noqa: F401
+        import skimage  # noqa: F401
+        import trimesh
+    except ImportError as exc:
+        check(False, f"Part 8 needs the project venv ({exc.name})")
+        return
+    import math
+
+    import build_assets
+    import build_composites as BC
+    import composite as C
+    import render
+    import routing
+    from pydantic import ValidationError
+
+    def part(name, shape="box", size=(1, 1, 1), **kw):
+        return {"name": name, "shape": shape, "size": list(size), "relation": "at", "color": [200, 60, 60], **kw}
+
+    def problems_of(model, raw):
+        try:
+            model.model_validate(raw)
+        except ValidationError as exc:
+            return str(exc)
+        return ""
+
+    # ── the plan's checks: every problem in one error
+    bad = {"design_notes": "", "parts": [
+        part("a", relation="on_top_of", target="b"),
+        part("b", relation="on_top_of", target="a"),
+        part("A"),
+        part("c", shape="pyramid"),
+        part("d", size=[1, 0, 1]),
+        part("e", relation="next_to", target="a"),
+        part("f", relation="inside", target="nothing"),
+        part("g", relation="inside", target="g"),
+        part("h", color=[300, 0, 0], opacity=0),
+        part("i", shape="revolve", profile=[[0, 0], [1, 1]]),
+        part("j", shape="extrude", outline=[[0, 0], [2, 2], [2, 0], [0, 1]]),
+        part("k", shape="sweep", path=[[0, 0, 0]], radius=0),
+        part("l", shape="torus", size=[1, 1, 1]),
+        part("m", shape="box", bond_between=["a", "m"]),
+        part("n", shape="cylinder", bond_between=["a", "zz"]),
+        part("o", blend_group="alone"),
+        part("p", blend_group="a"), part("q", blend_group="a", blend=3),
+        part("r", shape="extrude", outline=[[0, 0], [1, 1], [2, 2]]),
+        part("s", shape="sweep", path=[[0, 0, 0], [1, 0, 0]], radius=2),
+        part("t", relation="left_of")],
+        "cuts": [{"name": "a", "shape": "box", "size": [1, 1, 1], "relation": "at", "remove_from": ["nope"]},
+                 {"name": "x", "shape": "box", "size": [1], "relation": "inside", "target": "x"}]}
+    text = problems_of(C.CompositePlan, bad)
+    wanted = ["two parts are named 'A'", "shape 'pyramid' is not one of", "part 'd': size must be three positive",
+              "relation 'next_to' is not one of", "target 'nothing' is not a part", "can't be placed against itself",
+              "color must be [r, g, b]", "opacity must be above 0", "a revolve needs a profile of at least 3 points",
+              "the outline crosses itself", "a sweep needs a path of at least 2 points", "a sweep needs a radius above 0",
+              "a torus's tube thickness", "a connector's shape must be one of", "a connector can't join itself",
+              "bond_between names 'zz'", "blend group 'alone' has one part", "has the name of a part",
+              "blend must be 0 to 1", "the outline encloses no area", "is as thick as the part's largest side",
+              "relation left_of needs a target part", "in a circle", "cut 'a': the name is used twice",
+              "remove_from names 'nope'", "cut 'x': size must be three positive", "cut 'x': target 'x' is not a part"]
+    missing = [w for w in wanted if w not in text]
+    check(not missing and text.count("validation error") == 1,
+          f"a plan's problems all come back in one error ({len(wanted)} kinds)"
+          + (f"; missing: {missing}" if missing else ""))
+    many = {"parts": [part(f"p{i}") for i in range(C.MAX_PARTS + 1)],
+            "cuts": [{"name": f"c{i}", "shape": "box", "size": [1, 1, 1], "relation": "at"}
+                     for i in range(C.MAX_CUTS + 1)]}
+    text = problems_of(C.CompositePlan, many)
+    check(f"at most {C.MAX_PARTS}" in text and f"at most {C.MAX_CUTS}" in text and "no parts" in
+          problems_of(C.CompositePlan, {"parts": []}), "too many parts or cuts, and no parts, are refused")
+    schema = C.CompositePlan.model_json_schema()
+    part_schema = schema["$defs"]["CompositePart"]
+    check(set(part_schema["required"]) == {"name", "shape", "size", "relation", "color", "opacity"}
+          and part_schema["properties"]["shape"]["enum"] == list(C.SHAPES)
+          and "discriminator" not in json.dumps(schema) and "additionalProperties" not in json.dumps(schema)
+          and "const" not in json.dumps(schema) and list(schema["properties"])[0] == "design_notes",
+          "the tool schema is strict and flat: required fields, enums, no discriminator or free-key dict")
+    fixed = C.CompositePlan.model_validate({"parts": [part("Left Ventricle"), part(
+        "aorta", relation="ON_TOP_OF".lower(), target=" left  ventricle "),
+        part("x", blend_group="Heart"), part("y", blend_group="heart", relation="inside", target="x")],
+        "cuts": [{"name": "c", "shape": "box", "size": [1, 1, 1], "relation": "inside", "target": "AORTA",
+                  "remove_from": ["HEART", "aorta"]}]})
+    check(fixed.parts[1].target == "Left Ventricle" and fixed.parts[3].blend_group == "Heart"
+          and fixed.cuts[0].target == "aorta" and fixed.cuts[0].remove_from == ["Heart", "aorta"],
+          "names are matched ignoring case and spacing and set to the plan's own spelling")
+
+    # ── geometry: every shape, every relation, a connector, a blend group, a cut
+    gear = [[math.cos(i * math.pi / 8) * (1 if i % 2 else .7), math.sin(i * math.pi / 8) * (1 if i % 2 else .7)]
+            for i in range(16)]
+    shapes = C.CompositePlan.model_validate({"design_notes": "one of each", "parts": [
+        part("base", "box", (3, .2, 2), color=[120, 120, 120]),
+        part("ball", "sphere", (.5, .5, .5), relation="on_top_of", target="base"),
+        part("egg", "ellipsoid", (.4, .7, .4), relation="right_of", target="ball"),
+        part("can", "cylinder", (.4, .6, .4), relation="left_of", target="ball"),
+        part("pill", "capsule", (.3, .8, .3), relation="in_front_of", target="ball", rotation=[0, 0, 30]),
+        part("hat", "cone", (.5, .6, .5), relation="on_top_of", target="can"),
+        part("ring", "torus", (.9, .15, .9), relation="around", target="ball"),
+        part("vase", "revolve", (.5, .8, .5), relation="behind", target="ball", smooth=True,
+             profile=[[.2, 0], [.5, .3], [.25, .7], [.35, 1]]),
+        part("gear", "extrude", (.6, .6, .15), relation="below", target="base", outline=gear),
+        part("arch", "sweep", (1.2, .8, .16), relation="centered_on", target="ball", radius=.08,
+             path=[[0, 0, 0], [0, 1, 0], [.5, 1.4, 0], [1, 1, 0], [1, 0, 0]]),
+        part("pip", "sphere", (.1, .1, .1), relation="inside", target="ball", offset=[.5, 0, 0]),
+        part("strut", "cylinder", (.06, 1, .06), bond_between=["hat", "egg"]),
+        part("shell", "sphere", (.8, .8, .8), relation="at", position=[2, 2, 2], opacity=.3)]})
+    scene, notes = C.build_scene(shapes, "reduced")
+    box = {n: g.bounds for n, g in scene.geometry.items()}
+    mid = {n: b.mean(axis=0) for n, b in box.items()}
+    near = lambda a, b: bool(np.allclose(a, b, atol=1e-6))  # noqa: E731
+    check(list(scene.geometry) == [p.name for p in shapes.parts] and not notes
+          and all(g.is_watertight and g.volume > 0 for g in scene.geometry.values()),
+          "every shape builds into a closed mesh wound outward, one named mesh per part, in plan order")
+    check(near(box["ball"][0][1], box["base"][1][1]) and near(mid["ball"][[0, 2]], mid["base"][[0, 2]])
+          and near(box["egg"][0][0], box["ball"][1][0]) and near(box["can"][1][0], box["ball"][0][0])
+          and near(box["pill"][0][2], box["ball"][1][2]) and near(box["vase"][1][2], box["ball"][0][2])
+          and near(box["gear"][1][1], box["base"][0][1]) and near(mid["ring"], mid["ball"])
+          and near(mid["arch"], mid["ball"]) and near(mid["shell"], [2, 2, 2])
+          and near(mid["pip"], mid["ball"] + [.25, 0, 0]),
+          "each relation places a part against its target's real bounding box; offset is a fraction of it")
+    sizes = {n: b[1] - b[0] for n, b in box.items()}
+    fills = lambda n, tol: bool(np.allclose(sizes[n], next(p.size for p in shapes.parts if p.name == n),  # noqa: E731
+                                            rtol=tol, atol=1e-6))
+    check(all(fills(n, 1e-6) for n in ("base", "ball", "egg", "can", "hat", "vase", "gear", "shell"))
+          and fills("ring", .06) and fills("arch", .06) and sizes["pill"][0] > .3,
+          "a part fills its size (profile, outline and path are stretched to it); rotation turns it")
+    strut = scene.geometry["strut"]
+    ends = strut.vertices[[np.argmin(strut.vertices @ (mid["egg"] - mid["hat"])),
+                           np.argmax(strut.vertices @ (mid["egg"] - mid["hat"]))]]
+    check(np.linalg.norm(ends[0] - mid["hat"]) < .05 and np.linalg.norm(ends[1] - mid["egg"]) < .05,
+          "a connector runs from one part's center to the other's")
+
+    blob_parts = [part("big", "ellipsoid", (1, 1.3, 1), blend_group="body", color=[190, 40, 40]),
+                  part("small", "ellipsoid", (.7, .7, .7), blend_group="body", relation="right_of", target="big",
+                       offset=[-.3, 0, 0], color=[60, 80, 190]),
+                  part("tube", "sweep", (.3, .9, .3), radius=.1, blend_group="body", blend=.1,
+                       relation="on_top_of", target="big", offset=[0, -.2, 0], path=[[0, 0, 0], [0, 1, 0]]),
+                  part("seed", "sphere", (.2, .2, .2), blend_group="body", relation="inside", target="big"),
+                  part("pin", "cylinder", (.1, .5, .1), relation="on_top_of", target="small", color=[0, 0, 0])]
+    blob = C.CompositePlan.model_validate({"parts": blob_parts})
+    scene, notes = C.build_scene(blob, "reduced")
+    def joined(sc):   # the group's pieces as one plain mesh (shared vertices merged)
+        return trimesh.util.concatenate([trimesh.Trimesh(sc.geometry[n].vertices, sc.geometry[n].faces)
+                                         for n in ("big", "small", "tube")])
+    whole = joined(scene)
+    whole.merge_vertices()
+    check(list(scene.geometry) == ["big", "small", "tube", "pin"] and whole.is_watertight
+          and not any(g.is_watertight for n, g in scene.geometry.items() if n != "pin")
+          and "seed" in " ".join(notes)
+          and tuple(scene.geometry["small"].visual.material.baseColorFactor[:3]) == (60, 80, 190),
+          "a blend group is one closed surface, split so each part keeps its color and node; a part "
+          "hidden inside it is noted")
+    plain = sum(trimesh.creation.icosphere(subdivisions=3, radius=.5).apply_scale(s).volume
+                for s in ([1, 1.3, 1], [.7, .7, .7]))
+    check(whole.volume > .8 * plain, "the blended surface encloses its parts")
+    cut_plan = C.CompositePlan.model_validate({"parts": blob_parts[:3] + [
+        part("core", "sphere", (.3, .3, .3), relation="inside", target="big", color=[255, 255, 0]),
+        part("gone", "box", (.1, .1, .1), relation="at", position=[0, 0, .6])],
+        "cuts": [{"name": "hollow", "shape": "ellipsoid", "size": [.7, 1, .7], "relation": "inside",
+                  "target": "big", "remove_from": ["big"]},
+                 {"name": "front half", "shape": "box", "size": [4, 4, 2], "relation": "at",
+                  "position": [0, 0, 1.01], "remove_from": []}]})
+    scene, notes = C.build_scene(cut_plan, "reduced")
+    cut_whole = joined(scene)
+    cut_whole.merge_vertices()
+    check(cut_whole.bounds[1][2] <= .011 and scene.geometry["core"].bounds[1][2] <= .011
+          and cut_whole.volume < .45 * whole.volume and "gone" not in scene.geometry
+          and any("removed all of part 'gone'" in n for n in notes),
+          "cuts hollow out a blend group (named by one member) and slice every part; a part cut away "
+          "entirely is noted")
+
+    out = tmp / "composite_units"
+    built = C.build(shapes, out / "a")
+    again = C.build(shapes, out / "b")
+    same = all((out / "a" / f).read_bytes() == (out / "b" / f).read_bytes()
+               for f in ("model.glb", "front.png", "side.png", "top.png", "thumbnail.png"))
+    loaded = trimesh.load(out / "a" / "model.glb", force="scene")
+    from PIL import Image
+    check(same and sorted(loaded.graph.nodes_geometry) == sorted(p.name for p in shapes.parts)
+          and max(built["bounds"]) == 1.0 and built["triangles"] <= lib.MAX_MODEL_TRIANGLES
+          and built["nodes"] == [p.name for p in shapes.parts] and again["detail"] == built["detail"]
+          and Image.open(out / "a" / "front.png").size == (C.VIEW_PIXELS, C.VIEW_PIXELS)
+          and Image.open(out / "a" / "thumbnail.png").size == (lib.THUMBNAIL_SIDE, lib.THUMBNAIL_SIDE),
+          "the same plan gives byte-identical files; the GLB has one named node per part, in a unit cube")
+    alpha = [m for m in json.loads(loaded.export(file_type="gltf")["model.gltf"])["materials"]
+             if m.get("alphaMode") == "BLEND"]
+    check([m["name"] for m in alpha] == ["shell"], "a see-through part gets a BLEND material; the others are opaque")
+    check(all(abs(np.linalg.det(render.view_matrix(v)) - 1) < 1e-9 for v in render.VIEW_NAMES)
+          and near(render.view_matrix("front"), np.eye(3))
+          and render.view_matrix("side")[2].tolist() == [1, 0, 0]
+          and render.view_matrix("top")[2].tolist() == [0, 1, 0],
+          "the named views are rotations (never mirrored): front, side from +X, top from +Y")
+    saved_budget = lib.MAX_MODEL_TRIANGLES
+    try:
+        lib.MAX_MODEL_TRIANGLES = built["triangles"] - 1
+        coarser = C.build(shapes, out / "c")
+        lib.MAX_MODEL_TRIANGLES = 50
+        try:
+            C.build(shapes, out / "d")
+            refused = ""
+        except C.BuildError as exc:
+            refused = str(exc)
+    finally:
+        lib.MAX_MODEL_TRIANGLES = saved_budget
+    check(coarser["detail"] != built["detail"] and coarser["triangles"] < built["triangles"]
+          and "more than the headset budget" in refused,
+          "a model over the triangle budget is rebuilt coarser, and refused if still over")
+
+    # ── the review's checks
+    with C.review_scope(2):
+        text = problems_of(C.CompositeReview, {"seen": "x", "passes": True, "problems": [], "facts": [
+            {"number": 1, "met": False, "note": "no"}, {"number": 1, "met": True, "note": "yes"},
+            {"number": 5, "met": True, "note": ""}]})
+        ok = C.CompositeReview.model_validate({"seen": "x", "passes": True, "problems": [" "], "facts": [
+            {"number": 2, "met": True, "note": "yes"}, {"number": 1, "met": True, "note": "yes"}]})
+        silent = problems_of(C.CompositeReview, {"seen": "x", "passes": False, "problems": [], "facts": [
+            {"number": 2, "met": True, "note": "yes"}, {"number": 1, "met": True, "note": "yes"}]})
+    check(all(w in text for w in ("fact 5 isn't listed", "fact 1 is judged more than once", "fact 5: the note is empty",
+                                  "these facts aren't judged: 2", "passes can't be true while fact 1 is not met"))
+          and text.count("validation error") == 1 and "list at least one problem" in silent
+          and C.review_record(ok, ["first", "second"])["facts"]
+          == [{"fact": "first", "met": True, "note": "yes"}, {"fact": "second", "met": True, "note": "yes"}],
+          "a review judges every listed fact exactly once; all its problems come back in one error")
+    check("cut open" in routing.MODEL_ROUTES["composite"] and "organic" in routing.MODEL_ROUTES["composite"],
+          "the composite route is offered for organic forms, cutaways and cross-sections")
+
+    # ── the CLI
+    run_dir = tmp / "composite_run"
+    run_dir.mkdir()
+    lab_path = tmp / "composite_lab.json"
+    lab_path.write_text(json.dumps(tiny_lab()), encoding="utf-8")
+
+    def planned(name, route="composite", kind="model", facts=(), status="planned", same_as=None, **extra):
+        plan = {"route": route, "form": "object", "description": f"A {name} for the lab",
+                "search_keywords": [name], "must_be_right": list(facts)}
+        if same_as:
+            plan["same_as"] = same_as
+        return {"name": name, "kind": kind, "status": status, "plan": plan, **extra}
+    audited = {"spellings": ["widgetPrefab"], "use_count": 1, "modules": [1], "narration": ["See the widget."],
+               "purpose": None, "components": {}, "uses": [{"module": 1, "module_name": "Intro", "object": "Widget",
+                                                            "scale": [1, 1, 1], "color": [1, 0, 0, 1]}]}
+    (run_dir / MANIFEST_NAME).write_text(json.dumps({
+        "tool": "provision_lab", "source": {"input": str(lab_path)}, "assets": [
+            planned("widgetPrefab", facts=["three balls", "a red base"], **audited),
+            planned("widgetCopy", status="merged", same_as="widgetPrefab"),
+            planned("gearPrefab"),
+            planned("blobPrefab", facts=["it is hollow"]),
+            planned("heartPrefab", route="search", facts=["four chambers"]),
+            planned("rocketPrefab", route="search"),
+            planned("brickTexture", route="search", kind="texture"),
+            planned("arrowPrefab", route="shape")]}), encoding="utf-8")
+    (run_dir / "search_results.json").write_text(json.dumps({"tool": "search_assets", "assets": [
+        {"name": "heartPrefab", "kind": "model", "status": "no_match"},
+        {"name": "rocketPrefab", "kind": "model", "status": "found"},
+        {"name": "brickTexture", "kind": "texture", "status": "no_match"}]}), encoding="utf-8")
+
+    good = {"design_notes": "a base and balls", "parts": [
+        part("base", "box", (2, .3, 1)), part("ball one", "sphere", (.5, .5, .5), relation="on_top_of", target="base")]}
+    better = {"design_notes": "fixed", "parts": good["parts"] + [
+        part("ball two", "sphere", (.4, .4, .4), relation="right_of", target="ball one", color=[0, 200, 0])]}
+    unbuildable = {"design_notes": "cut to nothing", "parts": [part("only")],
+                   "cuts": [{"name": "all", "shape": "box", "size": [3, 3, 3], "relation": "centered_on",
+                             "target": "only", "remove_from": []}]}
+    script: dict = {}     # asset -> {"plans": [...], "reviews": [...]}: answers in order, the last repeated
+    seen = {"plan": 0, "review": 0, "prompts": []}
+    facts_by_name = {"widgetPrefab": 2, "blobPrefab": 1, "heartPrefab": 1}
+
+    def take(name, what):
+        answers = script[name][what]
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def fake(response_model, messages, max_retries):
+        content = messages[0]["content"]
+        text = content if isinstance(content, str) else "\n".join(c for c in content if isinstance(c, str))
+        seen["prompts"].append(content)
+        if response_model is C.CompositePlan:
+            seen["plan"] += 1
+            answer = take(re.search(r"\[model\] (\w+)", text).group(1), "plans")
+            if isinstance(answer, Exception):
+                raise answer
+            return response_model.model_validate(answer)
+        seen["review"] += 1
+        name = re.search(r"name in the lab: (\w+)", text).group(1)
+        passes = take(name, "reviews")
+        if isinstance(passes, Exception):
+            raise passes
+        return response_model.model_validate({
+            "seen": "some shapes", "passes": passes, "problems": [] if passes else ["add a second ball"],
+            "facts": [{"number": n, "met": passes, "note": "checked"}
+                      for n in range(1, facts_by_name.get(name, 0) + 1)]})
+
+    def run(*args, call_fn=fake):
+        before = dict(seen, prompts=None)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = BC.main([str(run_dir), *args], call_fn=call_fn)
+        try:
+            res = json.loads((run_dir / "composite_results.json").read_text(encoding="utf-8"))
+        except OSError:
+            res = {"assets": []}
+        calls = (seen["plan"] - before["plan"], seen["review"] - before["review"])
+        return code, buf.getvalue(), {a["name"]: a for a in res["assets"]}, res, calls
+
+    folder = run_dir / "composite"
+    script.update(widgetPrefab={"plans": [good], "reviews": [True]},
+                  gearPrefab={"plans": [good, better], "reviews": [False, True]},
+                  blobPrefab={"plans": [RuntimeError("the provider is down")], "reviews": [True]},
+                  heartPrefab={"plans": [good, better], "reviews": [False]})
+    code, text, by, res, calls = run()
+    w, g, b = by["widgetPrefab"], by["gearPrefab"], by["blobPrefab"]
+    check(code == 1 and set(by) == {"widgetPrefab", "gearPrefab", "blobPrefab"} and calls == (4, 3)
+          and w["status"] == "built" and not w["repaired"] and w["merged_names"] == ["widgetCopy"]
+          and [v["origin"] for v in w["versions"]] == ["plan"] and w["review"]["passes"]
+          and [f["fact"] for f in w["review"]["facts"]] == ["three balls", "a red base"]
+          and w["files"] == {r: f"composite/widgetPrefab/{n}" for r, n in (
+              ("model", "model.glb"), ("thumbnail", "thumbnail.png"), ("front", "front.png"),
+              ("side", "side.png"), ("top", "top.png"), ("plan", "plan.json"))}
+          and all((run_dir / f).is_file() for f in w["files"].values())
+          and w["nodes"] == ["base", "ball one"] and w["source"] == "composite_route",
+          "a plan is built and reviewed: built, with its files, nodes and the verdict per fact")
+    check(g["status"] == "built" and g["repaired"] and [v["origin"] for v in g["versions"]] == ["plan", "repair"]
+          and [c["step"] for c in g["calls"]] == ["plan", "review", "repair", "review"]
+          and not g["versions"][0]["review"]["passes"] and g["versions"][1]["review"]["passes"]
+          and g["nodes"] == ["base", "ball one", "ball two"] and g["current_version"] == 2
+          and json.loads((folder / "gearPrefab" / "plan.json").read_text())["design_notes"] == "fixed"
+          and (folder / "gearPrefab" / "plan_v1.json").is_file() and (folder / "gearPrefab" / "plan_v2.json").is_file()
+          and (folder / "gearPrefab" / "review_v1.json").is_file() and (folder / "gearPrefab" / "v1" / "model.glb").is_file()
+          and not list(folder.glob(".*")),
+          "a failed review is repaired once: the corrected plan is built and reviewed; the first version is kept")
+    repair_prompt = next(p for p in seen["prompts"] if isinstance(p, list) and "YOUR EARLIER PLAN" in p[0])
+    review_prompt = next(p for p in seen["prompts"] if isinstance(p, list) and "name in the lab: widgetPrefab" in p[0])
+    plan_prompt = next(p for p in seen["prompts"] if isinstance(p, str) and "[model] widgetPrefab" in p)
+    check("add a second ball" in repair_prompt[0] and sum(isinstance(x, Path) for x in repair_prompt) == 4
+          and [x.name for x in review_prompt if isinstance(x, Path)] == ["front.png", "side.png", "top.png", "thumbnail.png"]
+          and "1. three balls" in review_prompt[0] and "base, ball one" in review_prompt[0]
+          and "1. three balls" in plan_prompt and 'object "Widget" in module 1' in plan_prompt
+          and "also named in this lab: widgetCopy" in plan_prompt and "course:" in plan_prompt
+          and all(s in plan_prompt for s in C.SHAPES) and all(r in plan_prompt for r in C.RELATIONS),
+          "the prompts carry the lab, the asset's uses and facts, the vocabulary, the complaints and the pictures")
+    check(b["status"] == "failed" and "the plan call failed" in b["reason"] and "provider is down" in b["reason"]
+          and not (folder / "blobPrefab").exists() and "FAILED" in text
+          and res["counts"] == {"built": 2, "needs_review": 0, "failed": 1}
+          and res["summary"]["reviewed"] == 2 and res["summary"]["passed_first_try"] == 1
+          and res["summary"]["passed_after_repair"] == 1,
+          "a failed plan call fails its asset only; the results count first-try and repaired passes")
+
+    script["blobPrefab"] = {"plans": [unbuildable, good], "reviews": [True]}
+    code, text, by, res, calls = run("--from-search")
+    b, h = by["blobPrefab"], by["heartPrefab"]
+    check(code == 1 and calls == (4, 3) and set(by) == {"widgetPrefab", "gearPrefab", "blobPrefab", "heartPrefab"}
+          and b["status"] == "built" and b["repaired"] and "nothing is left" in b["versions"][0]["build_error"]
+          and [c["step"] for c in b["calls"]] == ["plan", "repair", "review"] and b["current_version"] == 2
+          and not (folder / "blobPrefab" / "v1").exists(),
+          "a rerun plans only what is undecided; a plan that can't be built is repaired from the build error")
+    blob_repair = next(p for p in seen["prompts"] if isinstance(p, list) and "could not be built" in p[0])
+    check(len(blob_repair) == 1 and "nothing is left of the model" in blob_repair[0],
+          "a repair after a build error has no pictures, only the reason")
+    check(h["status"] == "needs_review" and h["source"] == "search_no_match" and "still failing after the repair" in h["reason"]
+          and len(h["versions"]) == 2 and not h["review"]["passes"] and h["entry"]["asset_id"] == "composite_heartprefab"
+          and (folder / "heartPrefab" / "model.glb").is_file() and "rocketPrefab" not in by and "brickTexture" not in by,
+          "--from-search takes the models search found no match for; still failing after the repair is needs_review")
+    code, text, by, res, calls = run()
+    check(code == 1 and calls == (0, 0) and by["heartPrefab"]["status"] == "needs_review"
+          and "0 of 4" in text, "a rerun skips decided assets (and remembers the ones taken from search)")
+
+    # --redo that gets no new plan keeps the earlier result
+    stamp = (folder / "widgetPrefab" / "model.glb").read_bytes()
+    script["widgetPrefab"] = {"plans": [RuntimeError("down again")], "reviews": [True]}
+    code, text, by, res, calls = run("--redo", "--only", "widgetPrefab")
+    check(code == 1 and by["widgetPrefab"]["status"] == "built" and "down again" in by["widgetPrefab"]["redo_error"]
+          and (folder / "widgetPrefab" / "model.glb").read_bytes() == stamp and "the earlier result is kept" in text,
+          "--redo that gets no plan keeps the earlier model and notes the error")
+    script["widgetPrefab"] = {"plans": [better], "reviews": [True]}
+    code, text, by, res, calls = run("--redo", "--only", "widgetPrefab")
+    check(code == 0 and calls == (1, 1) and "redo_error" not in by["widgetPrefab"]
+          and by["widgetPrefab"]["nodes"] == ["base", "ball one", "ball two"] and len(by["widgetPrefab"]["versions"]) == 1,
+          "--redo plans an asset again from scratch; --only limits the run and its exit code")
+
+    # --rebuild from an edited plan.json: no plan call
+    plan_file = folder / "heartPrefab" / "plan.json"
+    edited = json.loads(plan_file.read_text())
+    edited["parts"].append(part("ball three", "sphere", (.3, .3, .3), relation="on_top_of", target="ball one"))
+    plan_file.write_text(json.dumps(edited), encoding="utf-8")
+    script["heartPrefab"]["reviews"] = [True]
+    code, text, by, res, calls = run("--rebuild", "heartPrefab")
+    h = by["heartPrefab"]
+    check(code == 0 and calls == (0, 1) and h["status"] == "built" and h["nodes"][-1] == "ball three"
+          and [v["origin"] for v in h["versions"]] == ["plan", "repair", "edit"] and h["current_version"] == 3
+          and (folder / "heartPrefab" / "plan_v3.json").is_file() and (folder / "heartPrefab" / "v2" / "front.png").is_file()
+          and (folder / "heartPrefab" / "v1" / "front.png").is_file() and len(h["calls"]) == 5
+          and by["widgetPrefab"]["nodes"] == ["base", "ball one", "ball two"],
+          "--rebuild builds the edited plan.json with no plan call, reviews it, and keeps the history")
+    stamp = (folder / "heartPrefab" / "model.glb").read_bytes()
+    edited["parts"][0]["shape"] = "pyramid"
+    edited["parts"][1]["target"] = "nothing"
+    plan_file.write_text(json.dumps(edited), encoding="utf-8")
+    code, text, by, res, calls = run("--rebuild", "heartPrefab")
+    h = by["heartPrefab"]
+    check(code == 1 and calls == (0, 0) and h["status"] == "built" and "pyramid" in h["rebuild_error"]
+          and "target 'nothing'" in h["rebuild_error"] and (folder / "heartPrefab" / "model.glb").read_bytes() == stamp
+          and json.loads(plan_file.read_text())["parts"][0]["shape"] == "pyramid" and len(h["versions"]) == 3,
+          "an edited plan with problems changes nothing: every problem is reported, the edit stays to be fixed")
+    edited["parts"][0]["shape"], edited["parts"][1]["target"] = "box", "base"
+    edited["cuts"] = unbuildable["cuts"][:1]
+    edited["cuts"][0]["target"] = "base"
+    plan_file.write_text(json.dumps(edited), encoding="utf-8")
+    code, text, by, res, calls = run("--rebuild", "heartPrefab")
+    check(code == 1 and "nothing is left" in by["heartPrefab"]["rebuild_error"]
+          and (folder / "heartPrefab" / "model.glb").read_bytes() == stamp and not list(folder.glob(".*")),
+          "an edited plan that can't be built keeps the earlier model")
+    del edited["cuts"]
+    edited["parts"][0]["color"] = [10, 20, 30]
+    plan_file.write_text(json.dumps(edited), encoding="utf-8")
+    code, text, by, res, calls = run("--rebuild", "heartPrefab", "--no-review")
+    h = by["heartPrefab"]
+    check(code == 1 and calls == (0, 0) and h["status"] == "needs_review" and "--no-review" in h["reason"]
+          and "review" not in h and "rebuild_error" not in h and len(h["versions"]) == 4
+          and "not reviewed" in h["entry"]["provenance"]["notes"],
+          "--no-review builds without a review call and leaves the model for a person")
+
+    # --save: versioning by builder version and by plan
+    library_path = str(tmp / "libComposite")
+    lib.open_store(library_path, create=True)
+    code, text, by, res, calls = run("--save", "--library", library_path)
+    store = lambda: lib.LocalFolderStore(Path(library_path))  # noqa: E731
+    entry = store().get("composite_widgetprefab")
+    check(code == 1 and calls == (0, 0) and by["widgetPrefab"]["saved"]["added"]
+          and by["widgetPrefab"]["saved"]["aliases"] == ["widgetPrefab", "widgetCopy"]
+          and entry.provenance.method == "composite" and entry.provenance.builder == "composite"
+          and entry.provenance.builder_version == C.VERSION and entry.provenance.license == "CC0-1.0"
+          and entry.triangles == by["widgetPrefab"]["triangles"] and entry.file("thumbnail") is not None
+          and store().find("widgetCopy").asset_id == "composite_widgetprefab"
+          and "saved" in by["gearPrefab"] and "saved" in by["blobPrefab"] and "saved" not in by["heartPrefab"]
+          and store().get("composite_heartprefab") is None and not [x for x in store().validate() if x.level == "error"],
+          "--save stores built models (also from earlier runs) with composite provenance and the lab's "
+          "names as aliases; a needs_review model is not stored")
+    code, text, by, res, calls = run("--save", "--library", library_path, "--only", "heartPrefab")
+    entry = store().get("composite_heartprefab")
+    check(code == 0 and by["heartPrefab"]["accepted"] and entry is not None and entry.review == "reviewed"
+          and by["heartPrefab"]["status"] == "needs_review" and "1 accepted and saved" in text,
+          "--save --only stores a needs_review model a person accepts, marked reviewed, and exits 0")
+    ids = [C.library_entry({"name": n}, C.CompositePlan.model_validate(good), {"bounds": [1, 1, 1], "triangles": 12},
+                           None)["asset_id"] for n in ("CO2 Prefab", "co2_prefab", "心臓", "肺", "heartPrefab",
+                                                       "a" * 130 + "x", "a" * 130 + "y")]
+    tube = C._tube(np.array([[0, 0, 0], [1, 0, 0], [0, 0, 0]], dtype=float), .05, 24)   # there and back
+    check(abs(float(tube.volume) - 2 * math.pi * .05 ** 2) < 0.0005 and tube.is_watertight,
+          "a sweep path that doubles straight back keeps its full thickness on every segment")
+    check(len(set(ids)) == 7 and max(map(len, ids)) <= 120 and ids[1] == "composite_co2_prefab" and ids[4] == "composite_heartprefab",
+          "names that differ only in punctuation, or have no ASCII letters, get different library ids")
+
+    def resave(name="widgetPrefab"):
+        for a in (by := json.loads((run_dir / "composite_results.json").read_text()))["assets"]:
+            if a["name"] == name:
+                a.pop("saved", None)
+        (run_dir / "composite_results.json").write_text(json.dumps(by), encoding="utf-8")
+        code, _, by, _, _ = run("--save", "--library", library_path, "--only", name)
+        return by[name], store().get(f"composite_{name.lower()}")
+
+    a, entry = resave()
+    check(not a["saved"]["replaced"] and "save_notes" not in a, "the same plan and builder version: nothing is replaced")
+    script["widgetPrefab"] = {"plans": [good], "reviews": [True]}
+    run("--redo", "--only", "widgetPrefab", "--save", "--library", library_path)
+    a = json.loads((run_dir / "composite_results.json").read_text())["assets"]
+    a = next(x for x in a if x["name"] == "widgetPrefab")
+    entry = store().get("composite_widgetprefab")
+    check(a["saved"]["replaced"] and entry.provenance.record_id == a["entry"]["provenance"]["record_id"]
+          and entry.triangles == a["triangles"] and "widgetCopy" in entry.aliases,
+          "a model from a different plan replaces the entry, keeping its aliases")
+    saved_version = C.VERSION
+    try:
+        C.VERSION = saved_version + 1
+        a, entry = resave()
+        check(not a["saved"]["replaced"] and entry.provenance.builder_version == saved_version,
+              "an entry is saved as it was built: a version bump alone replaces nothing until it is rebuilt")
+        code, text, by, res, calls = run("--rebuild", "widgetPrefab", "--save", "--library", library_path)
+        entry = store().get("composite_widgetprefab")
+        check(by["widgetPrefab"]["saved"]["replaced"] and entry.provenance.builder_version == saved_version + 1,
+              "an entry an older composite builder version made is replaced")
+        C.VERSION = saved_version
+        code, text, by, res, calls = run("--rebuild", "widgetPrefab", "--save", "--library", library_path)
+        entry = store().get("composite_widgetprefab")
+        check(not by["widgetPrefab"]["saved"]["replaced"] and entry.provenance.builder_version == saved_version + 1
+              and "a newer builder version" in " ".join(by["widgetPrefab"]["save_notes"]),
+              "an entry from a newer composite builder version is kept, with a note")
+    finally:
+        C.VERSION = saved_version
+    st = store()
+    e = st.get("composite_gearprefab")
+    st.put(e.model_copy(update={"review": "reviewed"}))
+    script["gearPrefab"] = {"plans": [good], "reviews": [True]}
+    code, text, by, res, calls = run("--redo", "--only", "gearPrefab", "--save", "--library", library_path)
+    check(not by["gearPrefab"]["saved"]["replaced"] and "a reviewer reviewed it" in " ".join(by["gearPrefab"]["save_notes"])
+          and "from a different plan" in " ".join(by["gearPrefab"]["save_notes"]),
+          "a reviewed composite entry is not replaced by an unreviewed build")
+    old, new = st.get("composite_gearprefab"), lib.LibraryEntry(**by["gearPrefab"]["entry"])
+    molecule_like = new.model_copy(update={"provenance": new.provenance.model_copy(update={"method": "builder"})})
+    check(build_assets._keep_reason(old, molecule_like) == "it wasn't made by a builder"
+          and "composite builder" in build_assets._keep_reason(molecule_like, new),
+          "a composite never replaces a builder's entry, nor a builder a composite's")
+
+    # exit codes for bad input
+    def code_of(*args, call_fn=fake):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            return BC.main(list(args), call_fn=call_fn), buf.getvalue()
+    bare = tmp / "composite_bare"
+    bare.mkdir()
+    (bare / MANIFEST_NAME).write_text(json.dumps({"tool": "provision_lab", "assets": [
+        planned("lensPrefab"), planned("heartPrefab", route="search")]}), encoding="utf-8")
+    results = [code_of(str(tmp / "nowhere")), code_of(str(bare), "--only", "nothing"),
+               code_of(str(bare), "--from-search"), code_of(str(bare), "--rebuild", "lensPrefab"),
+               code_of(str(bare), "--only", "heartPrefab"),
+               code_of(str(bare), "--save", "--library", str(tmp / "no_library")),
+               code_of(str(bare), "--model", "no-such-model", call_fn=None)]
+    check([c for c, _ in results] == [2] * 7 and "cannot read" in results[0][1]
+          and "not a composite asset" in results[1][1] and "run search_assets.py first" in results[2][1]
+          and "no plan.json to rebuild" in results[3][1] and "add --from-search" in results[4][1]
+          and "unknown model" in results[6][1] and not (bare / "composite_results.json").exists(),
+          "bad input exits 2 before anything is built: no manifest, unknown names, no search results, "
+          "no plan to rebuild, no library, unknown model")
+    script["lensPrefab"] = {"plans": [good], "reviews": [RuntimeError("vision is down")]}
+    code, text = code_of(str(bare))
+    lens = json.loads((bare / "composite_results.json").read_text())["assets"][0]
+    check(code == 1 and lens["status"] == "needs_review" and "the review call failed" in lens["reason"]
+          and "vision is down" in lens["reason"] and (bare / "composite" / "lensPrefab" / "model.glb").is_file()
+          and "[model] lensPrefab" in seen["prompts"][-2] and "LAB\n" not in seen["prompts"][-2],
+          "a failed review call leaves the built model for a person; a plan without the audit's fields "
+          "or the lab file still gets a prompt")
+    script["lensPrefab"] = {"plans": [good], "reviews": [True]}
+    code, text = code_of(str(bare), "--redo", "--no-review")
+    lens = json.loads((bare / "composite_results.json").read_text())
+    check(code == 1 and lens["assets"][0]["status"] == "needs_review" and lens["review_model"] is None
+          and [c["step"] for c in lens["assets"][0]["calls"]] == ["plan"],
+          "--no-review makes no review call")
+    code, text = code_of(str(bare), "--redo")
+    check(code == 0 and "1 built" in text, "exit 0 when every composite asset is built")
+
+    # ── the real client (create_instructor_client, guarded_create, two trackers), mock Anthropic
+    try:
+        import anthropic  # noqa: F401
+        import instructor  # noqa: F401
+    except ImportError:
+        check(False, "Part 8's client check needs the project venv (anthropic, instructor)")
+        return
+    sent: list[dict] = []
+    wrong = {"design_notes": "", "parts": [part("base", "pyramid"), part("ball", relation="inside", target="moon")]}
+
+    class MockAnthropic(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            sent.append(body)
+            tool = body["tools"][0]["name"]
+            if tool == "CompositePlan":   # the first plan has two problems; the reask fixes both
+                data = wrong if sum(b["tools"][0]["name"] == tool for b in sent) == 1 else good
+            else:
+                data = {"seen": "a base and a ball", "passes": True, "problems": [], "facts": []}
+            payload = json.dumps({
+                "id": "msg_mock", "type": "message", "role": "assistant", "model": body["model"],
+                "content": [{"type": "tool_use", "id": f"toolu_{len(sent)}", "name": tool, "input": data}],
+                "stop_reason": "tool_use", "stop_sequence": None,
+                "usage": {"input_tokens": 2000, "output_tokens": 500}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), MockAnthropic)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    saved = {k: os.environ.get(k) for k in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")}
+    os.environ["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{srv.server_port}"
+    os.environ["ANTHROPIC_API_KEY"] = "test"
+    try:
+        code, text = code_of(str(bare), "--redo", call_fn=None)
+    finally:
+        srv.shutdown()
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    res = json.loads((bare / "composite_results.json").read_text())
+    lens = res["assets"][0]
+    tools = [b["tools"][0]["name"] for b in sent]
+    reask = json.dumps(sent[1]["messages"]) if len(sent) > 1 else ""
+    images = [b for b in sent[-1]["messages"][0]["content"] if isinstance(b, dict) and b.get("type") == "image"] \
+        if sent else []
+    check(code == 0 and tools == ["CompositePlan", "CompositePlan", "CompositeReview"]
+          and all(b.get("tool_choice") == {"type": "auto", "disable_parallel_tool_use": True} for b in sent)
+          and "pyramid" in reask and "target 'moon' is not a part" in reask
+          and sent[0]["model"] != sent[-1]["model"] and len(images) == 4
+          and all(i["source"]["media_type"] == "image/png" for i in images),
+          "on the real client: the plan model is reasked once for all problems, the review model gets "
+          "the four pictures, both with the Anthropic guard")
+    plan_call, review_call = lens["calls"]
+    check(lens["status"] == "built" and plan_call["calls"] == 1 and plan_call["prompt_tokens"] == 4000
+          and plan_call["completion_tokens"] == 1000 and review_call["images"] == 4
+          and plan_call["cost_usd"] > review_call["cost_usd"] > 0
+          and abs(lens["cost_usd"]["total"] - plan_call["cost_usd"] - review_call["cost_usd"]) < 1e-6
+          and res["summary"]["cost_usd"]["plan"] == plan_call["cost_usd"]
+          and plan_call["served_models"] == [sent[0]["model"]] and res["llm"]["plan"]["total_calls"] == 1
+          and f"cost ${lens['cost_usd']['total']:.4f}" in text,
+          "each call's tokens, cost and served model are recorded, per step and in total")
+
+
 def main() -> int:
     saved_env = os.environ.pop(lib.LIBRARY_ENV, None)
     tmp = Path(tempfile.mkdtemp(prefix="provisioning_smoke_"))
@@ -2259,6 +2880,7 @@ def main() -> int:
         part5(tmp)
         part6(tmp)
         part7(tmp)
+        part8(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:

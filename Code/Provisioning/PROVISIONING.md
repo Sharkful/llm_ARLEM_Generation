@@ -3,7 +3,8 @@
 Status: **agreed** (#104, milestone "3D Model and Texture Provisioning", parent
 #103). It decides what the provisioning tool produces and how. Built so far: the
 asset library (#107, `library.py`, `seed_assets.json`) and the plan (#106: the
-audit, describe and route, `provision_lab.py --dry-run`; #108: the reuse judge), with
+audit, describe and route, `provision_lab.py --dry-run`; #108: the reuse judge), the
+molecule builder (#111), search (#110) and the composite builder (#112), with
 `smoke_test.py`.
 The issues that build the rest are listed at the end.
 
@@ -118,7 +119,7 @@ component | impossible ─► flagged for a reviewer (nothing is provided)
 | `ui` | Panels, boards, readouts, controls | A panel shape + `textPrefab` children (§ UI-like prefabs) | #109 |
 | `builder:<name>` | A structure a registered builder can make from data | The builder (§ Builders) | #111, #114 |
 | `search` | Recognizable objects: anatomy, instruments, animals, vehicles | Free libraries, ranked top 10, auto-pick (§ Search) | #110 |
-| `composite` | Anything describable as a few simple parts | LLM part plan, code assembles, vision review (§ Composite) | #112 |
+| `composite` | Anything describable as simple parts, organic forms, cutaways and cross-sections included | LLM part plan, code assembles, vision review, one repair (§ Composite) | #112 |
 | `component` | Behaviour the lab named as an asset: something that changes, grows, moves or reacts (a trail drawn as an object moves, a launch-dependent trajectory, a live graph) | Not provided; flagged for a reviewer, who can have it made a component (§ Behaviour named as an asset) | #116 |
 | `impossible` | Nothing can be made from what the lab gives | Not provided; flagged for a reviewer | #116 |
 | `needs_review` | Nothing above worked | A placeholder ships; a person decides | #116 |
@@ -631,19 +632,126 @@ First builders:
 | `macromolecule` | RCSB Protein Data Bank (CC0) | Backbone tube with chains colored apart, or ball and stick for small pieces; DNA as helix or ladder, bases colored by a recorded key; an idealized B-DNA option | #114 |
 | `crystal` | Crystallography Open Database (CC0 / public domain) | Unit cell or small lattice block, atoms colored by element | #114 |
 
-## Composite (#112)
+## Composite (#112, built)
 
-The fallback for anything describable as a few parts (kept from JW's pipeline,
-rewritten):
+The fallback for a model no library, builder or search source provides (the idea kept
+from JW's pipeline, rewritten): an LLM describes the object as a **part plan**, code
+builds it, a vision model reviews pictures of it, and one repair round follows a failed
+review. The target is textbook-diagram quality: recognizable, with the must-be-right
+facts correct, not photorealistic. The LLM never writes code and never does the 3D math.
+`composite.py` holds the plan, the geometry and the prompts; `build_composites.py` is
+the CLI; `render.py` is the renderer shared with the molecule builder.
 
-- One LLM call returns a **part plan**: each part is one simple shape (§ Simple shapes) with its own
-  color, relative position and relative size, up to 12 parts.
-- **Connectors** (`bond_between`): a part that joins two others names them; code
-  computes its position, length and rotation. The LLM is not asked to do the 3D math.
-- Code assembles the parts into one GLB with a material per part.
-- A **vision review** of the render against the description, and one repair from
-  its complaint (a corrected part list). A failed review means `needs_review`, not a
-  silent pass.
+**The part plan** (`CompositePlan`, one call per asset): `design_notes` first, then up
+to 20 `parts` and up to 6 `cuts`.
+
+| Field | Meaning |
+|---|---|
+| `name` | Unique, plain words ("left ventricle"); becomes the GLB node and material name |
+| `shape` | `sphere`, `ellipsoid`, `box`, `cylinder`, `capsule`, `cone`, `torus`, `revolve`, `extrude`, `sweep` |
+| `size` | The part's bounding box `[x, y, z]` before rotation, in the object's own units (only proportions matter) |
+| `color`, `opacity` | `[r, g, b]` 0-255; opacity below 1 is see-through (a `BLEND` material) |
+| `relation`, `target` | `at` (with `position`), or against another part: `on_top_of`, `below`, `left_of`, `right_of`, `in_front_of`, `behind`, `inside`, `around`, `centered_on` |
+| `offset` | A shift after placing, as fractions of the target's size (sink one part into another) |
+| `rotation` | Degrees `[x, y, z]` about the part's own center: about X, then Y, then Z |
+| `bond_between` | `[a, b]` for a connector (vessel, strut, stem): a cylinder, capsule or cone from a's center to b's; code works out position, length and rotation |
+| `profile` | For `revolve`: `[radius, height]` points spun around the vertical axis (a lens, vase, disc, volcano) |
+| `outline` | For `extrude`: `[x, y]` points of a closed outline seen from the front; `size` z is the depth (a gear, leaf, prism) |
+| `path`, `radius` | For `sweep`: the center line of a round tube (a vessel, strand, arch) |
+| `smooth` | Round the profile, outline or path into a curve through its points (default: a path yes, the others no) |
+| `blend_group`, `blend` | Parts sharing a group melt into one smooth organic surface; `blend` (0 to 1) is how softly this part melts in |
+
+A cut has the same shape and placement fields plus `remove_from` (parts or blend
+groups; empty means every part): a hollow, an opening, or a slab that removes half for
+a cross-section. Axes: +X is the viewer's right, +Y up, +Z toward the viewer. A
+profile, outline or path gives proportions only and is stretched to the part's `size`;
+a torus's tube thickness is its `size` y. (Changed from the first sketch of this
+section: no `depth` or `inner_radius` fields, since `size` already gives both.)
+
+The schema is flat (optional fields per shape, plain `str` fields with enums, no
+discriminated unions or free-key dicts) and strict for the LLM, while fields validate
+leniently so **one validator reports every problem in one error** (one reask): unique
+names; targets, connectors and cuts naming existing parts or groups; no placement
+cycle; the parameters each shape needs (a profile of 3 points, a path of 2, an outline
+that encloses an area and doesn't cross itself, a tube thinner than its part); sizes,
+colors and opacity in range; blend groups of at least two parts; the part and cut
+limits. Names are matched ignoring case and spacing.
+
+**Geometry.**
+
+1. Parts are placed in dependency order from the real bounding boxes of the parts
+   already placed (a rotated part's box is the rotated one).
+2. Shapes are `trimesh` meshes, closed and wound outward; a tube is swept along a
+   Catmull-Rom curve with flat capped ends.
+3. **Blend groups**: each member's signed distance field (written here in numpy, no
+   extra package) is evaluated on a padded grid, joined by a smooth union (largest
+   part first, each with its own softness), and turned into a surface by marching
+   cubes (`scikit-image`). The surface is then **split by the nearest member**, so
+   every part keeps its own color and node inside one organic form.
+4. **Cuts**: a boolean difference (`manifold3d`) on the named parts, and on a blend
+   group before it is split (naming one member cuts its whole group).
+5. One mesh and one material per part, each a named node; centered and scaled to a
+   unit cube; the first detail level (of four) within `library.MAX_MODEL_TRIANGLES` is
+   used, and a model still over at the coarsest is refused.
+6. `model.glb`, plus `front.png`, `side.png`, `top.png` (512 px) and a 3/4
+   `thumbnail.png` (256 px) from `render.py`: matplotlib, painter's order, every view a
+   rotation (never mirrored). The same plan gives byte-identical files. Models are
+   flat-shaded (no vertex normals), like the molecule builder's.
+
+A part with no surface of its own (inside a blend group, or removed by a cut) has no
+node; the build notes say so, and the reviewer model is told.
+
+**Review and repair.** The review (`CompositeReview`) gets the four pictures, the
+description, the numbered must-be-right facts and the part names, and returns what the
+pictures show, a verdict per fact (`met`, `note`), specific `problems` and `passes`.
+Checked in one error: every listed fact judged exactly once, no pass with an unmet
+fact, no fail without a problem. On a failed review (or a plan that can't be built),
+the plan model gets its plan, the complaints and the pictures **once** and returns a
+corrected plan, which is built and reviewed again.
+
+| Status | Meaning |
+|---|---|
+| `built` | The review passed (first try, or after the repair: `repaired`) |
+| `needs_review` | Built, but the review still fails after the repair, the review call failed, or it wasn't reviewed (`--no-review`); the files, pictures and complaints are kept for a person |
+| `failed` | No plan (the call failed or stayed invalid after reasks), or nothing could be built |
+
+**CLI.**
+
+```
+python "Code/Provisioning/build_composites.py" <run folder>
+    [--only NAME ...] [--from-search] [--model KEY] [--review-model KEY]
+    [--redo] [--rebuild NAME ...] [--no-review] [--save] [--library PATH]
+```
+
+- Targets: assets routed `composite`; with `--from-search`, also the models
+  `search_results.json` left `no_match` (later runs remember them). The full run (#113)
+  will chain search into this.
+- Models: Claude Sonnet 5.5 plans and repairs, Claude Haiku 5.5 reviews (`--model`,
+  `--review-model`); each through its own `llm.TrackedLLM`.
+- `composite/<asset>/`: `plan.json` (the plan of the model in the folder, **editable**),
+  `plan_v<n>.json` (every plan tried), `review_v<n>.json`, the model and pictures, and
+  `v<n>/` with an earlier built version's files. The folder is built aside and swapped
+  in whole.
+- `composite_results.json`, rewritten after every asset: status and reason, each
+  version (origin `plan` / `repair` / `edit`, build error or triangles, bounds, detail,
+  nodes, notes, review), every call's record, cost by step, the library entry, and a
+  `summary` (reviewed, passed first try, passed after repair, cost).
+- A rerun skips decided assets and retries failed ones; `--redo` plans again from
+  scratch. A redo that gets no new plan keeps the earlier result (`redo_error`).
+- `--rebuild NAME` builds the edited `plan.json` as the next version with **no plan
+  call** and reviews it (no repair); nothing else is processed. An edit with problems,
+  or one that can't be built, changes nothing (`rebuild_error` lists every problem).
+- `--save` stores `built` models (also from earlier runs) with
+  `provenance.method = "composite"`, `builder = "composite"`, `builder_version`, the
+  plan's hash as `record_id`, and the lab's names as aliases. A `needs_review` model is
+  stored only when `--only` names it and an earlier run built it: a person accepted it, so its entry is marked
+  `reviewed`. An entry is replaced when an older builder version made it or it came
+  from a different plan (an edited one), never when it is newer, and a reviewed one
+  only by another accepted build.
+- License: project-made models are stored as **CC0-1.0**, authored by this project's
+  composite builder. *An assumption until the owner confirms it.*
+- Exit codes: **0** every asset built (or accepted by a person and saved); **1** some need review, failed or couldn't be
+  saved; **2** bad input or environment.
 
 ## UI-like prefabs (#109)
 
@@ -818,7 +926,7 @@ python "Code/Provisioning/provision_lab.py" --resume <run folder> [--overwrite]
   `benchmark.require_environment()`: SDKs installed, API keys set for the chosen
   LLM and keyed sources.
 - **Dependencies** in the root `requirements.txt` (`trimesh`, `pygltflib`, `Pillow`;
-  `rdkit` optional), keys in the root `.env`. No separate environment.
+  `manifold3d`, `scikit-image` and `shapely` for the composite builder; `rdkit` optional), keys in the root `.env`. No separate environment.
 - **Downloads** are untrusted: each goes into its own new folder, archive paths are
   checked so nothing writes outside it, file types are checked before parsing, and
   nothing downloaded is executed.

@@ -26,7 +26,7 @@ given its name or formula, as a ball-and-stick model from PubChem data.
 4. **Model convention** (PROVISIONING.md): GLB, +Y up, centered on its bounding box,
    scaled so the largest side is 1.0, within ``library.MAX_MODEL_TRIANGLES``: a model
    over it is rebuilt with coarser balls and sticks, and refused if still over. A
-   thumbnail is drawn with matplotlib, to check the result by eye.
+   thumbnail is drawn by the shared renderer (``render.py``), to check the result by eye.
 
 PubChem replies are cached for the process, so building one compound for two assets
 asks PubChem once.
@@ -56,6 +56,7 @@ if str(HERE) not in sys.path:
 
 import library  # noqa: E402
 from builders import BuilderInfo, BuildRequest, BuildResult  # noqa: E402
+from render import draw_thumbnail, main_axes  # noqa: E402,F401  (the shared renderer)
 
 PUBCHEM = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"   # tests point this at a mock server
 PUBCHEM_PAGE = "https://pubchem.ncbi.nlm.nih.gov/compound/{cid}"
@@ -467,114 +468,6 @@ def normalize(scene) -> tuple[list[float], int, "np.ndarray"]:
     lo, hi = scene.bounds
     bounds = [round(float(x), 6) for x in (hi - lo)]
     return bounds, int(sum(len(g.faces) for g in scene.geometry.values())), matrix
-
-
-def main_axes(points):
-    """The points' main axes as rows (largest spread first), each with a fixed sign,
-    forming a right-handed frame: a left-handed one would show the mirror image (the
-    other enantiomer of a chiral molecule) and turn every triangle inside out."""
-    import numpy as np
-    pts = np.asarray(points, dtype=float)
-    pts = pts - pts.mean(axis=0)
-    vals, vecs = np.linalg.eigh(pts.T @ pts)       # ascending spread
-    vals, axes = vals[::-1], vecs[:, ::-1].T.copy()  # rows: largest, middle, smallest
-    # Equal spreads (a tetrahedron, an octahedron, around a linear molecule's axis) leave
-    # the axes free within their subspace, and LAPACK builds pick them differently; there
-    # the world axes, projected into the subspace, choose them, so every machine draws
-    # the same view.
-    tol = 1e-6 * max(float(vals[0]), 1e-12)
-    k = 0
-    while k < 3:
-        j = k
-        while j + 1 < 3 and abs(vals[j + 1] - vals[k]) <= tol:
-            j += 1
-        if j > k:
-            basis = axes[k:j + 1]
-            chosen = []
-            for w in np.eye(3):
-                v = basis.T @ (basis @ w)          # the world axis projected into the subspace
-                for c in chosen:
-                    v = v - np.dot(v, c) * c
-                if np.linalg.norm(v) > 1e-6 and len(chosen) < j - k + 1:
-                    chosen.append(v / np.linalg.norm(v))
-            axes[k:j + 1] = chosen
-        k = j + 1
-    for k in range(2):                              # a fixed sign for the first two
-        if axes[k][np.argmax(np.abs(axes[k]))] < 0:
-            axes[k] = -axes[k]
-    axes[2] = np.cross(axes[0], axes[1])            # right-handed, never a reflection
-    return axes
-
-
-def _rotation(rot_y: float, rot_x: float):
-    import numpy as np
-    ry = np.array([[math.cos(rot_y), 0, math.sin(rot_y)], [0, 1, 0], [-math.sin(rot_y), 0, math.cos(rot_y)]])
-    rx = np.array([[1, 0, 0], [0, math.cos(rot_x), -math.sin(rot_x)], [0, math.sin(rot_x), math.cos(rot_x)]])
-    return rx @ ry
-
-
-def draw_thumbnail(scene, dest: Path, points=None) -> None:
-    """A small render to check the model by eye: each mesh's triangles, flat-shaded
-    in its material color, back to front (painter's order). The view is a 3/4 view of
-    the model's own main axes (largest spread across, smallest toward the viewer). With
-    ``points`` (atom and lone-pair centers), it keeps that view unless two points come
-    close on screen (one hides another; a tetrahedron's main axes are arbitrary): then
-    it takes the nearest turn, from a fixed set, that keeps them reasonably apart."""
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    import numpy as np
-    from matplotlib.collections import PolyCollection
-
-    axes = main_axes(np.vstack([g.vertices for g in scene.geometry.values()]))
-    default = (30, -35)
-    turns = sorted({(y, x) for x in (-20, -35, -50) for y in range(0, 360, 15)} | {default},
-                   key=lambda t: (abs(t[1] - default[1]) / 15 + min(abs(t[0] - default[0]),
-                                                                   360 - abs(t[0] - default[0])) / 15, t))
-    views = [_rotation(math.radians(y), math.radians(x)) @ axes for y, x in turns]
-    view = views[0]
-    if points is not None and len(points) >= 2:
-        pts2 = np.asarray(points, dtype=float)
-        upper = np.triu_indices(len(pts2), k=1)
-
-        def spread(v):   # the closest two points on screen (rounded: no float-noise picks)
-            flat = (pts2 @ v.T)[:, :2]
-            gaps = np.linalg.norm(flat[:, None, :] - flat[None, :, :], axis=-1)[upper]
-            return round(float(gaps.min()), 4)
-        scores = [spread(v) for v in views]
-        enough = 0.6 * max(scores)
-        view = next(v for v, sc in zip(views, scores) if sc >= enough)
-    light = _unit([0.4, 0.6, 1.0])
-    polys, faces_rgba, depth = [], [], []
-    for geom in scene.geometry.values():
-        mat = geom.visual.material
-        base = np.asarray(mat.baseColorFactor, dtype=float) / 255.0
-        verts = geom.vertices @ view.T
-        tris = verts[geom.faces]
-        normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-        norms = np.linalg.norm(normals, axis=1, keepdims=True)
-        normals = normals / np.where(norms > 0, norms, 1)
-        keep = normals[:, 2] > 0 if base[3] >= 1 else np.ones(len(tris), dtype=bool)
-        shade = 0.35 + 0.65 * np.clip(normals @ light, 0, 1)
-        for tri, s in zip(tris[keep], shade[keep]):
-            polys.append(tri[:, :2])
-            faces_rgba.append((*(base[:3] * s), base[3]))
-            depth.append(tri[:, 2].mean())
-    order = np.argsort(depth)
-    fig = plt.figure(figsize=(2.56, 2.56), dpi=100)
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.add_collection(PolyCollection([polys[k] for k in order], facecolors=[faces_rgba[k] for k in order],
-                                     edgecolors="none", antialiased=False))
-    flat = np.vstack(polys) if polys else np.zeros((1, 2))
-    center = (flat.min(axis=0) + flat.max(axis=0)) / 2
-    half = max(float(np.max(flat.max(axis=0) - flat.min(axis=0))) / 2, 1e-6) * 1.08
-    ax.set_xlim(center[0] - half, center[0] + half)
-    ax.set_ylim(center[1] - half, center[1] + half)
-    ax.set_aspect("equal")
-    ax.axis("off")
-    fig.patch.set_facecolor("white")
-    fig.savefig(dest, format="png", facecolor="white")
-    plt.close(fig)
 
 
 # ── The builder ───────────────────────────────────────────────────────
