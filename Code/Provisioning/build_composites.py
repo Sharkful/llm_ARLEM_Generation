@@ -39,7 +39,7 @@ an earlier run built; a ``needs_review`` asset is stored only when ``--only`` na
 and an earlier run built it (never one built in this same run, which nobody has seen):
 that records that a person accepted it.
 
-Exit codes: 0 every asset built; 1 some need review, failed or couldn't be saved; 2 bad
+Exit codes: 0 every asset built (or accepted by a person and saved); 1 some need review, failed or couldn't be saved; 2 bad
 input or environment.
 """
 
@@ -313,7 +313,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
                     help="skip the vision review; what is built is left for a person (needs_review)")
     ap.add_argument("--save", action="store_true",
                     help="store built assets in the asset library, with the lab's names as aliases; with "
-                         "--only, also the named needs_review assets (accepted by a person)")
+                         "--only, also the named needs_review assets an earlier run built "
+                         "(accepted by a person)")
     ap.add_argument("--library", help=f"library folder (default: ${library.LIBRARY_ENV}, else "
                                       f"{library.DEFAULT_LIBRARY})")
     args = ap.parse_args(argv)

@@ -2703,8 +2703,12 @@ def part8(tmp: Path) -> None:
           and by["heartPrefab"]["status"] == "needs_review" and "1 accepted and saved" in text,
           "--save --only stores a needs_review model a person accepts, marked reviewed, and exits 0")
     ids = [C.library_entry({"name": n}, C.CompositePlan.model_validate(good), {"bounds": [1, 1, 1], "triangles": 12},
-                           None)["asset_id"] for n in ("CO2 Prefab", "co2_prefab", "心臓", "肺", "heartPrefab")]
-    check(len(set(ids)) == 5 and ids[1] == "composite_co2_prefab" and ids[4] == "composite_heartprefab",
+                           None)["asset_id"] for n in ("CO2 Prefab", "co2_prefab", "心臓", "肺", "heartPrefab",
+                                                       "a" * 130 + "x", "a" * 130 + "y")]
+    tube = C._tube(np.array([[0, 0, 0], [1, 0, 0], [0, 0, 0]], dtype=float), .05, 24)   # there and back
+    check(abs(float(tube.volume) - 2 * math.pi * .05 ** 2) < 0.0005 and tube.is_watertight,
+          "a sweep path that doubles straight back keeps its full thickness on every segment")
+    check(len(set(ids)) == 7 and max(map(len, ids)) <= 120 and ids[1] == "composite_co2_prefab" and ids[4] == "composite_heartprefab",
           "names that differ only in punctuation, or have no ASCII letters, get different library ids")
 
     def resave(name="widgetPrefab"):

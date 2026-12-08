@@ -750,7 +750,7 @@ python "Code/Provisioning/build_composites.py" <run folder>
   only by another accepted build.
 - License: project-made models are stored as **CC0-1.0**, authored by this project's
   composite builder. *An assumption until the owner confirms it.*
-- Exit codes: **0** every asset built; **1** some need review, failed or couldn't be
+- Exit codes: **0** every asset built (or accepted by a person and saved); **1** some need review, failed or couldn't be
   saved; **2** bad input or environment.
 
 ## UI-like prefabs (#109)

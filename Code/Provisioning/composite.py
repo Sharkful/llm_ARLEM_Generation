@@ -622,15 +622,20 @@ def _solid_mesh(mesh, who: str):
 
 
 def _tube(path, radius: float, sections: int):
-    """A capped round tube along a polyline."""
+    """A capped round tube along a polyline. Where the path doubles straight back on
+    itself, one tube ends and the next begins (a ring can't face both ways at once)."""
     import numpy as np
     import trimesh
+    steps = np.diff(path, axis=0)
+    steps /= np.linalg.norm(steps, axis=1, keepdims=True)
+    turns = [i + 1 for i in range(len(steps) - 1) if float(np.dot(steps[i], steps[i + 1])) < -1 + 1e-9]
+    if turns:
+        ends = [0, *turns, len(path) - 1]
+        return trimesh.util.concatenate([_tube(path[a:b + 1], radius, sections) for a, b in zip(ends, ends[1:])])
     n = len(path)
     tangents = np.zeros_like(path)
     tangents[1:-1] = path[2:] - path[:-2]
     tangents[0], tangents[-1] = path[1] - path[0], path[-1] - path[-2]
-    back = np.linalg.norm(tangents, axis=1) < 1e-9   # the path doubles straight back here
-    tangents[back] = (np.roll(path, -1, axis=0) - path)[back]
     tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
     ref = np.eye(3)[int(np.argmin(np.abs(tangents[0])))]   # the world axis least along the tube
     normal = np.cross(tangents[0], ref)
@@ -990,12 +995,13 @@ def library_entry(asset: dict, plan: CompositePlan, built: dict, reviewed: Optio
     """The ``library.LibraryEntry`` fields a built composite is stored under. The id
     comes from the lab's name for the asset; the plan's hash is the record id, so an
     edited plan replaces the entry (``build_assets.save``). A name the id can't spell
-    exactly (spaces, punctuation, non-ASCII letters) also gets a short hash of the name,
+    exactly (spaces, punctuation, non-ASCII letters, or too long) also gets a short hash of the name,
     so two different names never share an id."""
     info = asset.get("plan") or {}
     key = library.name_key(asset["name"])
-    asset_id = f"composite_{_slug(key)}"[:110].rstrip("_")
-    if _slug(key) != key:
+    full = f"composite_{_slug(key)}"
+    asset_id = full[:110].rstrip("_")
+    if _slug(key) != key or asset_id != full:
         asset_id += "_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
     review = {True: "the vision review passed", False: "the vision review did not pass",
               None: "not reviewed by the vision model"}[reviewed]
