@@ -4,8 +4,8 @@ Status: **agreed** (#104, milestone "3D Model and Texture Provisioning", parent
 #103). It decides what the provisioning tool produces and how. Built so far: the
 asset library (#107, `library.py`, `seed_assets.json`) and the plan (#106: the
 audit, describe and route, `provision_lab.py --dry-run`; #108: the reuse judge), the
-molecule builder (#111), search (#110) and the composite builder (#112), with
-`smoke_test.py`.
+molecule builder (#111), search (#110), the composite builder (#112) and the structure
+builders (#114: `macromolecule`, `dna`, `crystal`), with `smoke_test.py`.
 The issues that build the rest are listed at the end.
 
 ## Why
@@ -571,7 +571,7 @@ that worked is tried first for later assets, then the others when it finds nothi
 The earlier pick is moved aside before the new one is put in place and comes back if
 anything fails (e.g. a file open in a viewer on Windows).
 
-## Builders (#111 built, #114)
+## Builders (#111, #114 built)
 
 A builder is a plug-in that turns data into a model (`builders.py`). Its contract:
 
@@ -616,6 +616,63 @@ key; public domain):
    molecule is never shown mirrored), turned only when atoms or lobes would overlap.
 6. The builder's `version` goes into the entry's provenance note.
 
+**Structure builders (#114).** Three more builders on the same contract, sharing
+`structures.py` (one material and node per chain, element or base; the detail levels
+tried finest first until the model fits the triangle budget; the model convention and
+thumbnail as for molecules). Files are read with **gemmi** (pip, MPL-2.0; reads PDB
+mmCIF with its assemblies, helices and sheets, and small-molecule CIF with its symmetry).
+
+- **`macromolecule`** (`macromolecule.py`): a protein, DNA, RNA or complex from the RCSB
+  Protein Data Bank (CC0).
+  - *Finding the entry.* The input is a PDB id, an id with the molecule's name ("4HHB
+    hemoglobin"), or a name. An id is looked up (Data API, GraphQL); a name given with it
+    must appear in the entry's title, keywords or molecule names (spelling variants such as
+    haemoglobin are folded), else the id is treated as a mistake and the name is searched
+    (full-text search, best score first). A search records the next four entries as
+    `alternatives` for a reviewer.
+  - *Coordinates.* The gzipped mmCIF; hydrogens, waters and alternative conformations
+    dropped; the first model. The **biological assembly** (assembly 1) is drawn when the
+    entry defines one, up to 1.5 million atoms, else the deposited chains.
+  - *Cartoon* (the default): protein chains as a thin tube through the alpha carbons,
+    helices as cylinders, strands as thicker tubes ending in an arrowhead (from the
+    entry's helix and sheet records; without them, helices estimated from the
+    alpha-carbon spacing). Nucleic-acid chains as a tube through the phosphates, one rung
+    per nucleotide colored by base. Ligands (not waters or common crystallization
+    additives) as small balls and sticks by element. Protein chains take a colorblind-safe
+    palette, nucleic-acid chains purple, gray, brown and slate (never a base color).
+  - *Options:* `surface` (a molecular surface: atoms on a grid, a distance field,
+    marching cubes, split by chain; chosen automatically when a cartoon can't fit the
+    budget, e.g. a virus capsid), `ball_and_stick` (every heavy atom, for small pieces),
+    `secondary_structure_colors` (helix / strand / coil instead of by chain).
+- **`dna`** (`dna.py`): an idealized B-DNA double helix computed from its dimensions
+  (10.5 base pairs per turn, 3.4 angstrom rise, 2 nm wide, the strands 155 degrees apart so
+  the major and minor grooves differ; right-handed), for labs that want the textbook shape
+  rather than one real structure. Input: how many base pairs or turns (default 21, two
+  turns) and an optional first-strand sequence in capitals. Backbones purple and gray,
+  base-pair rungs split in two halves colored by base. Options: `ladder` (untwisted, flat),
+  `single_strand`. No data source: the entry is the project's own (CC0-1.0).
+- **`crystal`** (`crystal.py`): a crystal's unit cell, or a 2 x 2 x 2 block (`block`), from the
+  Crystallography Open Database (CC0).
+  - *Finding the entry.* The input is a COD id, a mineral or compound name, a formula, or a
+    name with a formula ("halite NaCl"). A name is searched as text and must be the entry's
+    mineral, common or chemical name; a formula must match its composition. If no entry has
+    the name, the formula is searched instead (with a note). Among the matches: not
+    retracted, the most common space group (a mineral's usual form is its most studied
+    one), no disorder, the lowest R factor, the lowest id; the next four recorded as
+    `alternatives`.
+  - *Atoms.* The symmetry operations fill the cell; sites within 0.5 angstrom are merged;
+    atoms on a face, edge or corner are repeated on the opposite one, so the cell is drawn
+    complete (halite: 27 ions).
+  - *Model.* Ball and stick colored by element, balls sized by ionic radius when the ion's
+    charge is known (from the file, or the common charges when they balance: NaCl, MgO,
+    SiO2), else by covalent radius; sticks under 1.15 x the sum of covalent radii; thin
+    cell edges. `space_filling`: the balls scaled so the closest neighbours just touch, no
+    sticks; a crystal of metals only is always drawn this way.
+
+The PDB and COD searches are only as good as the names given; the route step is asked for
+a well-known id with the name (PDB) or a mineral name with the formula (COD), and every
+choice is recorded with its alternatives for the reviewer (#116).
+
 **`build_assets.py`** builds everything a dry-run plan routed to a builder until the
 full run (#113) does: files in `<run>/built/<asset>/`, results in
 `<run>/build_results.json` (an asset's earlier files are removed before it is rebuilt,
@@ -629,8 +686,9 @@ First builders:
 | Builder | Data | Output | Issue |
 |---|---|---|---|
 | `molecule` | PubChem 3D coordinates (public domain; PUG REST, no key); idealized VSEPR geometry for one-center molecules; RDKit as an optional fallback | Ball and stick, standard CPK colors and radii, bond orders; lone pairs as translucent lobes when asked | #111 (built) |
-| `macromolecule` | RCSB Protein Data Bank (CC0) | Backbone tube with chains colored apart, or ball and stick for small pieces; DNA as helix or ladder, bases colored by a recorded key; an idealized B-DNA option | #114 |
-| `crystal` | Crystallography Open Database (CC0 / public domain) | Unit cell or small lattice block, atoms colored by element | #114 |
+| `macromolecule` | RCSB Protein Data Bank (CC0), biological assembly | Cartoon (tubes, helix cylinders, strand arrows; DNA and RNA with base rungs colored by a recorded key; ligands by element), chains colored apart; a molecular surface for very large assemblies; ball and stick for small pieces | #114 (built) |
+| `dna` | Computed: idealized B-DNA dimensions | Double helix, flat ladder or single strand; backbones colored apart, bases by the same key | #114 (built) |
+| `crystal` | Crystallography Open Database (CC0) | Unit cell or 2 x 2 x 2 block, ball and stick (ionic radii where charges are known) or touching spheres, cell edges | #114 (built) |
 
 ## Composite (#112, built)
 
@@ -1045,7 +1103,7 @@ APIs before building against any of them.
 | #111 | Builder interface; `molecule` builder |
 | #112 | Composite builder with vision review |
 | #113 | Normalize, rewrite, bundle, resume, smoke test |
-| #114 | `macromolecule` and `crystal` builders |
+| #114 | `macromolecule`, `dna` and `crystal` builders |
 | #115 | Held-out generality check |
 | #116 | Later: reviewer tool |
 | #117 | Later: library-aware lab generation |

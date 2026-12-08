@@ -51,8 +51,18 @@ checks, and ``build_composites.py`` (review pass, repair, needs_review, a plan t
 can't be built, rerun, --redo, --rebuild from an edited plan, --from-search, --save with
 versioning, exit codes), then the real client against a mock Anthropic server.
 
+Part 9: the structure builders (#114) against a mock Protein Data Bank and COD: an id
+checked against its entry's names, a mistaken id searched by name, the biological
+assembly, cartoon / surface / ball and stick / secondary-structure colors, nodes per
+chain, base and ligand element, estimated helices, the cartoon-to-surface fallback; the
+idealized DNA (base pairs and sequence from the input, right-handed, ladder, single
+strand) through ``build_assets.py --save``; crystals (the entry choice, 27 ions in
+halite, ionic radii, a block, space filling, a metal, diamond's bonds, a formula
+fallback); byte-identical output throughout.
+
 Requires the project venv (pydantic, Pillow; Part 5 also anthropic and instructor;
-Parts 6 and 7 trimesh and matplotlib; Part 8 also manifold3d, scikit-image and shapely).
+Parts 6 and 7 trimesh and matplotlib; Part 8 also manifold3d, scikit-image and shapely;
+Part 9 also gemmi).
 Exit code 1 on any failure.
 """
 
@@ -2869,6 +2879,339 @@ def part8(tmp: Path) -> None:
           "each call's tokens, cost and served model are recorded, per step and in total")
 
 
+# ── Part 9 ────────────────────────────────────────────────────────────
+
+
+def pdb_entry(records: bool = True, assembly: bool = True) -> bytes:
+    """A small gzipped mmCIF entry made with gemmi: a protein chain (a 12-residue helix,
+    a 6-residue strand, coil), two DNA strands, a heme-like ligand, a zinc ion, a water
+    and a sulfate (both never drawn), optionally the helix and sheet records and a
+    two-copy biological assembly."""
+    import gzip
+    import math
+
+    import gemmi
+    lines = []
+    serial = [1]
+
+    def atom(name, res, chain, seq, xyz, el, het=False):
+        rec = "HETATM" if het else "ATOM  "
+        nm = f" {name:<3}" if len(name) < 4 else name
+        lines.append(f"{rec}{serial[0]:5d} {nm} {res:>3} {chain}{seq:4d}    "
+                     f"{xyz[0]:8.3f}{xyz[1]:8.3f}{xyz[2]:8.3f}  1.00  0.00          {el:>2}")
+        serial[0] += 1
+    if records:
+        lines.append("HELIX    1   1 ALA A    1  ALA A   12  1                                  12")
+        lines.append("SHEET    1   A 1 VAL A  17  VAL A  22  0")
+    for i in range(12):   # an ideal alpha helix: 2.3 A radius, 100 degrees and 1.5 A per residue
+        a = math.radians(100 * i)
+        atom("CA", "ALA", "A", i + 1, (2.3 * math.cos(a), 2.3 * math.sin(a), 1.5 * i), "C")
+    for i in range(12, 16):
+        atom("CA", "GLY", "A", i + 1, (3 + 3.0 * (i - 11), 0, 18), "C")
+    for i in range(16, 22):
+        atom("CA", "VAL", "A", i + 1, (15 + 3.3 * (i - 15), 0.9 * (-1) ** i, 18), "C")
+    for i in range(22, 30):
+        atom("CA", "SER", "A", i + 1, (35, 3.0 * (i - 21), 18), "C")
+    for strand, chain in ((0, "B"), (1, "C")):
+        for i, b in enumerate("ATGCAT"):
+            ang = math.radians(34.3 * i + 155 * strand)
+            res = "D" + b
+            atom("P", res, chain, i + 1, (40 + 9 * math.cos(ang), 9 * math.sin(ang), 3.4 * i), "P")
+            atom("C4'", res, chain, i + 1, (40 + 7 * math.cos(ang), 7 * math.sin(ang), 3.4 * i), "C")
+            atom("N1" if b in "AG" else "N3", res, chain, i + 1,
+                 (40 + 2 * math.cos(ang), 2 * math.sin(ang), 3.4 * i), "N")
+    for name, el, xyz in (("FE", "FE", (0, 0, 9)), ("NA", "N", (2, 0, 9)), ("NB", "N", (-2, 0, 9)),
+                          ("NC", "N", (0, 2, 9)), ("ND", "N", (0, -2, 9)), ("C1", "C", (3.2, 0.5, 9))):
+        atom(name, "HEM", "A", 100, xyz, el, True)
+    atom("ZN", " ZN", "A", 101, (10, 10, 10), "ZN", True)
+    atom("O", "HOH", "A", 102, (12, 10, 10), "O", True)
+    atom("S", "SO4", "A", 103, (12, 12, 10), "S", True)
+    lines.append("END")
+    st = gemmi.read_pdb_string("\n".join(lines) + "\n")
+    st.setup_entities()
+    if assembly:
+        asm, gen = gemmi.Assembly("1"), gemmi.Assembly.Gen()
+        gen.subchains = sorted({r.subchain for ch in st[0] for r in ch})   # waters included, as RCSB lists them
+        for name, mat, vec in (("1", [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 0, 0]),
+                               ("2", [[-1, 0, 0], [0, -1, 0], [0, 0, 1]], [0, -40, 0])):
+            op = gemmi.Assembly.Operator()
+            op.name = name
+            t = gemmi.Transform()
+            t.mat.fromlist(mat)
+            t.vec.fromlist(vec)
+            op.transform = t
+            gen.operators.append(op)
+        asm.generators.append(gen)
+        st.assemblies.append(asm)
+    return gzip.compress(st.make_mmcif_document().as_string().encode(), mtime=0)
+
+
+def small_cif(name: str, a: float, sg: str, sites, charges: bool = False) -> bytes:
+    rows = "\n".join(f"{label} {el}{q if charges else ''} {x} {y} {z}" for label, el, q, x, y, z in sites)
+    return (f"data_{name}\n_cell_length_a {a}\n_cell_length_b {a}\n_cell_length_c {a}\n"
+            f"_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n"
+            f"_symmetry_space_group_name_H-M '{sg}'\nloop_\n_atom_site_label\n_atom_site_type_symbol\n"
+            f"_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n{rows}\n").encode()
+
+
+def part9(tmp: Path) -> None:
+    print("Part 9: the macromolecule, dna and crystal builders (#114), against a mock PDB and COD")
+    try:
+        import gemmi  # noqa: F401
+        import numpy as np
+        import scipy  # noqa: F401
+        import skimage  # noqa: F401
+        import trimesh
+    except ImportError as exc:
+        check(False, f"Part 9 needs the project venv ({exc.name})")
+        return
+    import build_assets
+    import builders
+    import crystal as X
+    import dna as D
+    import macromolecule as MM
+    import routing
+    import structures
+
+    srv = Routes()
+    saved = (MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL, X.COD_SEARCH, X.COD_CIF, MM.CARTOON_MAX_RESIDUES)
+    MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL = srv.base + "/download", srv.base + "/search", srv.base + "/graphql"
+    X.COD_SEARCH, X.COD_CIF = srv.base + "/cod/result", srv.base + "/cod/{id}.cif"
+    structures._CACHE.clear()
+
+    def info_entry(pdb_id, title, molecules=(), keywords=""):
+        return {"rcsb_id": pdb_id, "struct": {"title": title}, "struct_keywords": {"pdbx_keywords": keywords},
+                "exptl": [{"method": "X-RAY DIFFRACTION"}],
+                "rcsb_entry_info": {"deposited_atom_count": 80, "resolution_combined": [1.8]},
+                "polymer_entities": [{"rcsb_polymer_entity": {"pdbx_description": m}} for m in molecules]}
+
+    def serve_info(ids, entries):
+        query = MM._INFO_QUERY % ",".join(json.dumps(i) for i in ids)
+        srv.json("/graphql", {"data": {"entries": entries}}, query={"query": query})
+
+    def serve_search(text, ids, status=200):
+        q = {"query": {"type": "terminal", "service": "full_text", "parameters": {"value": text}},
+             "return_type": "entry",
+             "request_options": {"paginate": {"start": 0, "rows": MM.SEARCH_ROWS},
+                                 "results_content_type": ["experimental"],
+                                 "sort": [{"sort_by": "score", "direction": "desc"}]}}
+        key = ("/search", frozenset({("json", json.dumps(q, separators=(",", ":")))}))
+        body = json.dumps({"result_set": [{"identifier": i, "score": 1.0 - k / 10} for k, i in enumerate(ids)]})
+        srv.routes[key] = (status, b"" if status == 204 else body.encode())
+
+    hb = info_entry("9HBB", "TEST DEOXYHAEMOGLOBIN WITH DNA", ["Hemoglobin alpha"], "OXYGEN TRANSPORT")
+    serve_info(["9HBB"], [hb])
+    serve_info(["9ZZZ"], [])
+    serve_info(["9LIG"], [info_entry("9LIG", "DNA LIGASE FROM A TEST", ["DNA ligase"])])
+    serve_info(["9LIG", "9ALT", "9HBB"], [info_entry("9LIG", "DNA LIGASE FROM A TEST", ["DNA ligase"]),
+                                         info_entry("9ALT", "ANOTHER LIGASE"), hb])
+    serve_search("DNA ligase", ["9LIG", "9ALT", "9HBB"])
+    serve_search("unobtainium", [], status=204)
+    serve_info(["9NOR"], [info_entry("9NOR", "TEST WITHOUT RECORDS", ["Hemoglobin"])])
+    srv.file("/download/9HBB.cif.gz", pdb_entry())
+    srv.file("/download/9LIG.cif.gz", pdb_entry(assembly=False))
+    srv.file("/download/9NOR.cif.gz", pdb_entry(records=False, assembly=False))
+
+    def req(text, *options):
+        return builders.BuildRequest(name="asset", kind="model", input=text, options=tuple(options))
+
+    def entry_problems(entry):   # the entry alone: its files are checked when the library stores them
+        return [p.message for p in lib.check_entry(lib.LibraryEntry(**entry)) if "file" not in p.message]
+
+    def nodes_of(path):
+        scene = trimesh.load(path, force="scene")
+        return set(scene.graph.nodes_geometry)
+
+    try:
+        # ── macromolecule ──
+        check({b.name for b in builders.registry()} >= {"molecule", "macromolecule", "dna", "crystal"}
+              and {"builder:macromolecule", "builder:dna", "builder:crystal"} <= set(routing.routes_for("model")),
+              "the three builders are registered and offered as routes")
+        r = MM.build(req("9HBB hemoglobin"), tmp / "mm" / "cartoon")
+        d = r.details if r.ok else {}
+        check(r.ok and d["style"] == "cartoon" and d["assembly"] == "1" and d["copies"] == 2
+              and d["matched_by"] == "id" and d["ligands"] == ["HEM", "ZN"]
+              and d["secondary_structure"] == "the entry's records" and d["chain_count"] == 6,
+              f"an id with a matching name: the two-copy assembly as a cartoon, ligands but no water or "
+              f"sulfate, helices from the records ({r.reason or ''})")
+        check(r.ok and {"chain A", "chain B", "chain C", "base A", "base T", "base G", "base C", "ligand Fe",
+                        "ligand Zn"} <= nodes_of(r.files["model"])
+              and set(d["base_color_key"]) == {"A", "T", "G", "C"},
+              "one GLB node per chain, per base and per ligand element; the base key recorded")
+        check(r.ok and d["chains"][1]["color"] == list(structures.NUCLEIC_COLORS[0])
+              and d["chains"][0]["color"] == list(structures.PALETTE[0]),
+              "protein chains from the palette, DNA strands from the nucleic-acid colors")
+        e = lib.LibraryEntry(**r.entry) if r.ok else None
+        check(e is not None and e.asset_id == "pdb_9hbb_cartoon" and e.provenance.license == "CC0-1.0"
+              and e.provenance.record_id == "9HBB" and max(e.bounds) == 1.0
+              and e.triangles <= lib.MAX_MODEL_TRIANGLES and not entry_problems(r.entry),
+              "a valid CC0 library entry, unit-cube scaled, within the budget")
+        again = MM.build(req("9HBB hemoglobin"), tmp / "mm" / "cartoon2")
+        check(again.ok and (tmp / "mm" / "cartoon" / "model.glb").read_bytes()
+              == (tmp / "mm" / "cartoon2" / "model.glb").read_bytes(), "byte-identical for the same entry")
+        r = MM.build(req("9HBB", "secondary_structure_colors"), tmp / "mm" / "ss")
+        check(r.ok and {"helix", "strand", "coil"} <= nodes_of(r.files["model"])
+              and r.entry["asset_id"] == "pdb_9hbb_cartoon_ss",
+              "secondary_structure_colors: helix, strand and coil nodes")
+        r = MM.build(req("9HBB", "surface"), tmp / "mm" / "surface")
+        check(r.ok and r.details["style"] == "surface" and {"chain A", "chain B", "chain C"} <= nodes_of(r.files["model"])
+              and r.details["triangles"] <= lib.MAX_MODEL_TRIANGLES,
+              "surface: one node per chain, within the budget")
+        r = MM.build(req("9HBB", "ball_and_stick"), tmp / "mm" / "bas")
+        check(r.ok and r.details["style"] == "ball_and_stick" and {"C", "P", "N"} <= nodes_of(r.files["model"]),
+              "ball_and_stick: one node per element")
+        r = MM.build(req("9ZZZ insulin"), tmp / "mm" / "none")
+        check(not r.ok and "found nothing for 'insulin'" in r.reason and "9ZZZ is not in the Protein Data Bank"
+              in r.reason, "an unknown id with a name falls back to a search; nothing found fails, saying why")
+        r = MM.build(req("9ZZZ"), tmp / "mm" / "none")
+        check(not r.ok and "no entry 9ZZZ" in r.reason, "an unknown id alone fails")
+        r = MM.build(req("9HBB DNA ligase"), tmp / "mm" / "mismatch")
+        check(r.ok and r.details["pdb_id"] == "9LIG" and r.details["matched_by"] == "search"
+              and "doesn't mention 'DNA ligase'" in " ".join(r.details["notes"])
+              and [a["pdb_id"] for a in r.details["alternatives"]] == ["9ALT", "9HBB"]
+              and r.details["assembly"] is None,
+              "an id whose entry doesn't mention the name is searched instead; alternatives recorded; "
+              "no assembly: the deposited chains")
+        r = MM.build(req("unobtainium"), tmp / "mm" / "nothing")
+        check(not r.ok and "found nothing" in r.reason, "a search with no hits (204) fails, saying why")
+        r = MM.build(req("9NOR"), tmp / "mm" / "norecords")
+        check(r.ok and "estimated" in (r.details["secondary_structure"] or ""),
+              "without helix records, helices are estimated from the alpha-carbon spacing")
+        MM.CARTOON_MAX_RESIDUES = 10
+        r = MM.build(req("9HBB"), tmp / "mm" / "big")
+        check(r.ok and r.details["style"] == "surface" and "too many for a cartoon" in " ".join(r.details["notes"]),
+              "too many residues for a cartoon: a surface, with a note")
+        MM.CARTOON_MAX_RESIDUES = saved[5]
+        hb_info = MM.entries_info(["9HBB"])["9HBB"]
+        check(MM.resolve("pdb: 9HBB hemoglobin")["pdb_id"] == "9HBB" and MM.mentions(hb_info, ["hemoglobin"])
+              and not MM.mentions(hb_info, ["insulin"]), "id forms and name checks (haemoglobin = hemoglobin)")
+
+        # ── dna ──
+        cases = {"12 base pairs": 12, "two turns": 21, "1.5 turns": 16, "ATGCGT": 6, "DNA double helix": 21,
+                 "a 30-bp ATGC": 30}
+        got = {k: D.parse_input(k)[0] for k in cases}
+        check(got == cases, f"base pairs from the input ({got})")
+        check(D.parse_input("ATGCGT")[1] == "ATGCGT" and D.parse_input("a 10 bp ATGC")[1] == "ATGCATGCAT"
+              and D.parse_input("DNA double helix")[1].startswith(D.DEFAULT_SEQUENCE[:21])
+              and D.parse_input("12 bp atgc")[1] == D.DEFAULT_SEQUENCE[:12],
+              "the sequence is read in capitals only ('DNA' isn't one) and repeated")
+        n, _, notes = D.parse_input("500 bp")
+        check(n == D.MAX_PAIRS and any("drawn with" in x for x in notes), "too many base pairs: capped, with a note")
+        r = D.build(req("12 base pairs ATGCGTAC"), tmp / "dna" / "helix")
+        check(r.ok and {"strand 1 backbone", "strand 2 backbone", "base A", "base T", "base G", "base C"}
+              <= nodes_of(r.files["model"]) and r.details["form"] == "double_helix"
+              and not entry_problems(r.entry), "a double helix: two backbones, four bases")
+        s1, _ = D.backbone_points(12, True)
+        turn = sum(np.cross(s1[i], s1[i + 1])[1] for i in range(11))
+        check(turn > 0, "the helix is right-handed (counterclockwise seen from above while rising)")
+        r2 = D.build(req("12 base pairs ATGCGTAC"), tmp / "dna" / "helix2")
+        check(r2.ok and r.files["model"].read_bytes() == r2.files["model"].read_bytes(), "byte-identical")
+        r = D.build(req("12 base pairs", "ladder"), tmp / "dna" / "ladder")
+        lo, hi = trimesh.load(r.files["model"], force="scene").bounds if r.ok else (np.zeros(3), np.zeros(3))
+        check(r.ok and r.details["form"] == "double_ladder" and (hi - lo)[2] < 0.15,
+              "ladder: flat (one rung thick)")
+        r = D.build(req("8 bp", "single_strand"), tmp / "dna" / "single")
+        check(r.ok and "strand 2 backbone" not in nodes_of(r.files["model"]) and r.details["form"] == "single_strand_helix",
+              "single_strand: one backbone and its bases")
+
+        # build_assets with a dna-routed asset, saved twice: the second save just keeps it
+        run_dir = tmp / "dna_run"
+        run_dir.mkdir()
+        (run_dir / MANIFEST_NAME).write_text(json.dumps({"tool": "provision_lab", "assets": [
+            {"name": "dnaHelixPrefab", "kind": "model", "status": "planned",
+             "plan": {"route": "builder:dna", "builder_input": "two turns", "builder_options": []}}]}),
+            encoding="utf-8")
+        library_path = str(tmp / "lib9")
+
+        def run_build(*extra):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                code = build_assets.main([str(run_dir), *extra])
+            return code, json.loads((run_dir / "build_results.json").read_text(encoding="utf-8"))
+        lib.open_store(library_path, create=True)
+        code, res = run_build("--save", "--library", library_path)
+        a = res["assets"][0]
+        check(code == 0 and a["ok"] and a["saved"]["added"] and a["details"]["base_pairs"] == 21,
+              f"build_assets builds and saves a dna-routed asset ({a.get('reason') or a.get('save_error') or ''})")
+        code, res = run_build("--save", "--library", library_path)
+        a = res["assets"][0]
+        check(code == 0 and not a["saved"]["added"] and not a["saved"]["replaced"],
+              "saving the same builder version again keeps the entry")
+
+        # ── crystal ──
+        nacl = small_cif("halite", 5.6402, "F m -3 m", [("Na1", "Na", "", 0, 0, 0), ("Cl1", "Cl", "", 0.5, 0.5, 0.5)])
+        srv.file("/cod/1000041.cif", nacl)
+        srv.file("/cod/1000099.cif", small_cif("halite", 5.64, "F m -3 m", [("Na1", "Na", "1+", 0, 0, 0),
+                                                                          ("Cl1", "Cl", "1-", 0.5, 0.5, 0.5)], True))
+        srv.file("/cod/9008468.cif", small_cif("copper", 3.615, "F m -3 m", [("Cu1", "Cu", "", 0, 0, 0)]))
+        srv.file("/cod/9008564.cif", small_cif("diamond", 3.567, "F d -3 m :1", [("C1", "C", "", 0, 0, 0)]))
+        halite = [{"file": "1000041", "formula": "- Cl Na -", "mineral": "Halite", "sg": "F m -3 m", "Rall": "0.03"},
+                  {"file": "1000042", "formula": "- Cl Na -", "mineral": "Halite", "sg": "F m -3 m", "Rall": "0.05"},
+                  {"file": "1000001", "formula": "- Cl Na -", "mineral": "Halite", "sg": "P m -3 m", "Rall": "0.01"},
+                  {"file": "1000002", "formula": "- Cl Na -", "mineral": "Halite", "sg": "F m -3 m",
+                   "status": "retracted"},
+                  {"file": "1000003", "formula": "- Br Na -", "mineral": "Halite-like", "sg": "F m -3 m"},
+                  {"file": "1000004", "formula": "- Cl Na -", "mineral": "Halite", "sg": "F m -3 m",
+                   "flags": "has coordinates,has disorder", "Rall": "0.001"},
+                  {"file": "1000005", "formula": "- Cl Na -", "chemname": "Sodium chloride", "sg": "F m -3 m"}]
+        srv.json("/cod/result", halite, query={"text": "halite", "format": "json"})
+        srv.json("/cod/result", halite[:2], query={"formula": "Cl Na", "format": "json"})
+        srv.json("/cod/result", [], query={"text": "table salt", "format": "json"})
+        srv.json("/cod/result", [{"file": "9008468", "formula": "- Cu -", "mineral": "Copper", "sg": "F m -3 m"}],
+                 query={"formula": "Cu", "format": "json"})
+        srv.json("/cod/result", [{"file": "9008564", "formula": "- C -", "mineral": "Diamond", "sg": "F d -3 m"}],
+                 query={"text": "diamond", "format": "json"})
+        check(X.reduced(X.parse_formula("SiO2")) == X.reduced(X.parse_formula("- O2 Si -"))
+              == X.reduced(X.parse_formula("Si3O6")) and X.hill({"Na": 1, "Cl": 1}) == "Cl Na"
+              and X.hill({"H": 4, "C": 1, "O": 1}) == "C H4 O" and X.parse_formula("Quartz") is None,
+              "formulas compare by composition; Hill order with spaces, as COD writes it")
+        check(X.parse_input("halite NaCl") == {"cod_id": None, "name": "halite", "formula": {"Na": 1.0, "Cl": 1.0}}
+              and X.parse_input("COD 9008564")["cod_id"] == "9008564", "inputs: a name and formula, a COD id")
+        r = X.build(req("halite NaCl"), tmp / "cr" / "nacl")
+        d = r.details if r.ok else {}
+        check(r.ok and d["cod_id"] == "1000041" and d["atoms_drawn"] == 27 and d["bonds"] == 54
+              and d["radii"] == "ionic" and any("common ones were assumed" in x for x in d["notes"])
+              and [a["cod_id"] for a in d["alternatives"]] == ["1000042", "1000004", "1000001"],
+              f"halite: named so (not 'sodium chloride'), not retracted, the most common space group, no "
+              f"disorder, lowest R; 27 ions and 54 bonds; ionic radii inferred; alternatives recorded "
+              f"({r.reason or [a['cod_id'] for a in d.get('alternatives', [])]})")
+        check(r.ok and {"Na", "Cl", "cell edges"} == nodes_of(r.files["model"])
+              and not entry_problems(r.entry), "one node per element plus the cell edges; a valid entry")
+        balls = {}
+        if r.ok:
+            parts, _ = X.build_parts(X.fetch("1000041"), X.cell_sites(X.fetch("1000041")), 1, False, "standard",
+                                     {"Na": 1, "Cl": -1})
+            for name in ("Na", "Cl"):   # the balls: as wide as they are long (not the sticks)
+                spans = [np.ptp(m.vertices, axis=0) for m in parts.meshes[name]]
+                balls[name] = max(float(sp[0]) for sp in spans if np.ptp(sp) < 1e-6 * max(sp.max(), 1))
+        check(balls and balls["Na"] < balls["Cl"], "Na+ balls are smaller than Cl- balls")
+        r = X.build(req("halite NaCl", "block"), tmp / "cr" / "block")
+        check(r.ok and r.details["atoms_drawn"] == 125 and r.details["form"] == "block", "block: 2 x 2 x 2 cells, 125 ions")
+        r = X.build(req("halite NaCl", "space_filling"), tmp / "cr" / "sf")
+        check(r.ok and r.details["bonds"] == 0 and r.details["style"] == "space_filling", "space_filling: no sticks")
+        r = X.build(req("table salt NaCl"), tmp / "cr" / "salt")
+        check(r.ok and r.details["matched_by"] == "formula" and any("no entry is named" in x for x in r.details["notes"]),
+              "a name COD doesn't know falls back to the formula, with a note")
+        r = X.build(req("Cu"), tmp / "cr" / "cu")
+        check(r.ok and r.details["style"] == "space_filling" and r.details["atoms_drawn"] == 14
+              and "only metal atoms" in " ".join(r.details["notes"]), "a metal: 14 touching spheres (fcc)")
+        r = X.build(req("diamond C"), tmp / "cr" / "diamond")
+        check(r.ok and r.details["atoms_drawn"] == 18 and r.details["bonds"] == 16 and r.details["radii"] == "covalent",
+              f"diamond: 18 atoms, 16 covalent bonds ({r.reason or (r.details['atoms_drawn'], r.details['bonds'])})")
+        r = X.build(req("COD 1000099"), tmp / "cr" / "byid")
+        check(r.ok and r.details["matched_by"] == "id" and r.details["radii"] == "ionic" and not r.details["notes"],
+              "a COD id; charges from the file")
+        r = X.build(req("unobtainium"), tmp / "cr" / "none")
+        check(not r.ok and "no entry named 'unobtainium'" in r.reason, "an unknown name fails, saying why")
+        r1 = X.build(req("halite NaCl"), tmp / "cr" / "again")
+        check(r1.ok and r1.files["model"].read_bytes() == (tmp / "cr" / "nacl" / "model.glb").read_bytes(),
+              "byte-identical")
+    finally:
+        srv.close()
+        (MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL, X.COD_SEARCH, X.COD_CIF, MM.CARTOON_MAX_RESIDUES) = saved
+        structures._CACHE.clear()
+
+
 def main() -> int:
     saved_env = os.environ.pop(lib.LIBRARY_ENV, None)
     tmp = Path(tempfile.mkdtemp(prefix="provisioning_smoke_"))
@@ -2881,6 +3224,7 @@ def main() -> int:
         part6(tmp)
         part7(tmp)
         part8(tmp)
+        part9(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:
