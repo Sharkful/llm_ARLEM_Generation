@@ -2699,9 +2699,13 @@ def part8(tmp: Path) -> None:
           "names as aliases; a needs_review model is not stored")
     code, text, by, res, calls = run("--save", "--library", library_path, "--only", "heartPrefab")
     entry = store().get("composite_heartprefab")
-    check(code == 1 and by["heartPrefab"]["accepted"] and entry is not None and entry.review == "reviewed"
-          and by["heartPrefab"]["status"] == "needs_review",
-          "--save --only stores a needs_review model a person accepts, marked reviewed")
+    check(code == 0 and by["heartPrefab"]["accepted"] and entry is not None and entry.review == "reviewed"
+          and by["heartPrefab"]["status"] == "needs_review" and "1 accepted and saved" in text,
+          "--save --only stores a needs_review model a person accepts, marked reviewed, and exits 0")
+    ids = [C.library_entry({"name": n}, C.CompositePlan.model_validate(good), {"bounds": [1, 1, 1], "triangles": 12},
+                           None)["asset_id"] for n in ("CO2 Prefab", "co2_prefab", "心臓", "肺", "heartPrefab")]
+    check(len(set(ids)) == 5 and ids[1] == "composite_co2_prefab" and ids[4] == "composite_heartprefab",
+          "names that differ only in punctuation, or have no ASCII letters, get different library ids")
 
     def resave(name="widgetPrefab"):
         for a in (by := json.loads((run_dir / "composite_results.json").read_text()))["assets"]:

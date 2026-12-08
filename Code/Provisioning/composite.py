@@ -230,6 +230,14 @@ def _outline_crosses(outline) -> bool:
     return not Polygon(outline).is_valid
 
 
+def _profile_crosses(profile) -> bool:
+    try:
+        from shapely.geometry import LineString
+    except ImportError:   # found again when it is built
+        return False
+    return not LineString([(abs(p[0]), p[1]) for p in profile]).is_simple
+
+
 def _shape_problems(item: _Shape, who: str) -> list[str]:
     """Problems with one part's or cut's shape and size."""
     out = []
@@ -249,6 +257,9 @@ def _shape_problems(item: _Shape, who: str) -> list[str]:
             radii, heights = [abs(p[0]) for p in item.profile], [p[1] for p in item.profile]
             if max(radii) <= 0 or max(heights) - min(heights) <= 0:
                 out.append(f"{who}: the profile needs a radius above 0 and two different heights")
+            elif _profile_crosses(item.profile):
+                out.append(f"{who}: the profile crosses itself; list its points in order along the "
+                           f"outer edge, from one end of the axis to the other")
     if item.shape == "extrude":
         bad = _points_problem(item.outline, 2, 3, "an outline")
         if bad:
@@ -618,6 +629,8 @@ def _tube(path, radius: float, sections: int):
     tangents = np.zeros_like(path)
     tangents[1:-1] = path[2:] - path[:-2]
     tangents[0], tangents[-1] = path[1] - path[0], path[-1] - path[-2]
+    back = np.linalg.norm(tangents, axis=1) < 1e-9   # the path doubles straight back here
+    tangents[back] = (np.roll(path, -1, axis=0) - path)[back]
     tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
     ref = np.eye(3)[int(np.argmin(np.abs(tangents[0])))]   # the world axis least along the tube
     normal = np.cross(tangents[0], ref)
@@ -839,6 +852,10 @@ def _split(mesh, members: list[tuple[CompositePart, Solid]]) -> dict[str, object
 def _cut(mesh, cutter, who: str, cut_name: str):
     """``mesh`` with ``cutter`` removed, or None when nothing is left."""
     import trimesh
+    for what, solid in ((who, mesh), (f"cut {cut_name!r}", cutter)):
+        if not solid.is_volume:
+            raise BuildError(f"cut {cut_name!r} can't be made on {who}: the surface of {what} isn't closed "
+                             f"(its profile, outline or path probably crosses itself)")
     try:
         result = trimesh.boolean.difference([mesh, cutter], engine="manifold")
     except Exception as exc:
@@ -972,9 +989,14 @@ def _slug(text: str) -> str:
 def library_entry(asset: dict, plan: CompositePlan, built: dict, reviewed: Optional[bool]) -> dict:
     """The ``library.LibraryEntry`` fields a built composite is stored under. The id
     comes from the lab's name for the asset; the plan's hash is the record id, so an
-    edited plan replaces the entry (``build_assets.save``)."""
+    edited plan replaces the entry (``build_assets.save``). A name the id can't spell
+    exactly (spaces, punctuation, non-ASCII letters) also gets a short hash of the name,
+    so two different names never share an id."""
     info = asset.get("plan") or {}
-    asset_id = f"composite_{_slug(asset['name'])}"[:120].rstrip("_")
+    key = library.name_key(asset["name"])
+    asset_id = f"composite_{_slug(key)}"[:110].rstrip("_")
+    if _slug(key) != key:
+        asset_id += "_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
     review = {True: "the vision review passed", False: "the vision review did not pass",
               None: "not reviewed by the vision model"}[reviewed]
     return {

@@ -744,7 +744,7 @@ python "Code/Provisioning/build_composites.py" <run folder>
 - `--save` stores `built` models (also from earlier runs) with
   `provenance.method = "composite"`, `builder = "composite"`, `builder_version`, the
   plan's hash as `record_id`, and the lab's names as aliases. A `needs_review` model is
-  stored only when `--only` names it: a person accepted it, so its entry is marked
+  stored only when `--only` names it and an earlier run built it: a person accepted it, so its entry is marked
   `reviewed`. An entry is replaced when an older builder version made it or it came
   from a different plan (an edited one), never when it is newer, and a reviewed one
   only by another accepted build.

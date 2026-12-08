@@ -496,7 +496,7 @@ not reused. Built so far:
   `TrackedLLM`. `composite/<asset>/plan.json` is editable (`--rebuild`, no plan call); a redo or
   rebuild that fails keeps the earlier result. `--save` uses `method="composite"`,
   `builder_version` and the plan hash as `record_id`; a `needs_review` model is saved only when
-  `--only` names it (marked reviewed). Project-made models are stored as CC0-1.0 (an assumption
+  `--only` names it and an earlier run built it (marked reviewed). Project-made models are stored as CC0-1.0 (an assumption
   the owner still has to confirm).
 - **`render.py`**: the shared matplotlib renderer (painter's order, right-handed views, never
   mirrored): `draw()` with the named views `front` / `side` / `top` / `three_quarter`, and the
@@ -508,9 +508,11 @@ not reused. Built so far:
   planet), or `none`. Checked under `reuse_scope` with routing's `match_listed`; strict tool
   schema, lenient validation. Single-entry reuses of non-built-in entries are proposed as aliases; `--save-aliases`
   writes them (opt-in: a wrong alias applies to every later lab).
-- **`llm.py`**: `TrackedLLM`, the run's one tracked client (`create_instructor_client` +
-  `benchmark.guarded_create`), shared by the reuse judge and routing; per-step records
-  (calls, tokens, cost, retries, served models) plus a whole-run tracker summary.
+- **`llm.py`**: `TrackedLLM`, a tracked client for one model (`create_instructor_client` +
+  `benchmark.guarded_create`). A dry run shares one between the reuse judge and routing; search
+  makes its own for the vision ranker, and a composite run makes two (plan and repair; review),
+  so its cost is the sum of both. Per-step records (calls, tokens, cost, retries, served models)
+  plus a whole-client tracker summary.
 - **`provision_lab.py`** (#106, #108): the CLI; only `--dry-run` so far. With no library at the
   default location it falls back to the seed list's built-ins; a broken library, or a
   `--library` / `$ARLEM_ASSET_LIBRARY` path with none, is an error. Assets are keyed by kind and name (a model and a

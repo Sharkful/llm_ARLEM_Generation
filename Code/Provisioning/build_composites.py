@@ -36,7 +36,8 @@ builds the edited ``plan.json`` again with no plan call, and reviews it unless
 ``--no-review``; it works on the named assets only. ``--save`` stores ``built`` assets
 in the library (``build_assets.save``: the lab's names become aliases), including ones
 an earlier run built; a ``needs_review`` asset is stored only when ``--only`` names it,
-which records that a person accepted it.
+and an earlier run built it (never one built in this same run, which nobody has seen):
+that records that a person accepted it.
 
 Exit codes: 0 every asset built; 1 some need review, failed or couldn't be saved; 2 bad
 input or environment.
@@ -479,7 +480,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     for asset in todo:
         key = library.name_key(asset["name"])
         earlier = previous.get(key)
-        if key in rebuilds or asset in to_plan:
+        fresh = key in rebuilds or asset in to_plan   # built in this run: nobody has seen it
+        if fresh:
             earlier = {k: v for k, v in (earlier or {}).items() if k not in ("redo_error", "rebuild_error")}
             rec = process(asset, key, run_dir / FOLDER / folders[asset["name"]], earlier or None)
             problems += bool(rec.get("redo_error") or rec.get("rebuild_error"))
@@ -487,7 +489,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
             rec = dict(earlier)   # built by an earlier run, not saved yet
         else:
             continue
-        accepted = rec["status"] == "needs_review" and key in only and rec.get("entry")
+        accepted = rec["status"] == "needs_review" and key in only and rec.get("entry") and not fresh
         if store is not None and rec.get("entry") and (rec["status"] == "built" or accepted):
             rec.pop("save_error", None)   # an earlier failed save; set again if this one fails
             files = {role: run_dir / rec["files"][role] for role in ("model", "thumbnail")}
@@ -508,8 +510,11 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     c = {s: sum(r["status"] == s for r in done) for s in STATUSES}
     repaired = sum(r["status"] == "built" and r.get("repaired", False) for r in done)
     cost = sum((r.get("cost_usd") or {}).get("total", 0) for r in done)
+    accepted = sum(r["status"] == "needs_review" and bool(r.get("accepted")) and bool(r.get("saved"))
+                   for r in done)   # a person accepted them and they are stored: done
     print(f"{c['built']} built" + (f" ({repaired} after a repair)" if repaired else "")
-          + f", {c['needs_review']} for review, {c['failed']} failed"
+          + f", {c['needs_review']} for review" + (f" ({accepted} accepted and saved)" if accepted else "")
+          + f", {c['failed']} failed"
           + (f", {len(todo) - len(done)} not built yet" if len(done) < len(todo) else "")
           + (f"; cost ${cost:.4f}" if cost else "") + f"; results: {results_path}")
     for run_llm in (plan_llm, review_llm):
@@ -517,7 +522,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         if summary and summary.get("served_models"):
             llm._benchmark().warn_served_model(run_llm.model_config.model_id, summary["served_models"])
     saved_all = not any(r.get("save_error") for r in done)
-    return 0 if c["built"] == len(todo) and not problems and saved_all else 1
+    return 0 if c["built"] + accepted == len(todo) and not problems and saved_all else 1
 
 
 if __name__ == "__main__":
