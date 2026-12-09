@@ -1801,6 +1801,7 @@ def part7(tmp: Path) -> None:
     srv = Routes()
     saved = (src.POLYHAVEN_API, src.GITHUB_API, src.GITHUB_RAW, src.GITHUB_MEDIA, src.AMBIENTCG_API,
              src.POLYPIZZA_API, src.POLYPIZZA_HOSTS, src.SMITHSONIAN_API, lib.MAX_MODEL_TRIANGLES)
+    S.ENV_FILE = None   # the user's .env keys would turn on Poly Pizza and the Smithsonian
     saved_key = os.environ.pop(src.POLYPIZZA_KEY_ENV, None)
     saved_si_key = os.environ.pop(src.SMITHSONIAN_KEY_ENV, None)
     src.SMITHSONIAN_API = srv.base + "/si"
@@ -2255,6 +2256,7 @@ def part7(tmp: Path) -> None:
               "--save stores the found model with search provenance and the lab's names as aliases")
     finally:
         srv.close()
+        S.ENV_FILE = S.HERE.parent.parent / ".env"
         (src.POLYHAVEN_API, src.GITHUB_API, src.GITHUB_RAW, src.GITHUB_MEDIA, src.AMBIENTCG_API,
          src.POLYPIZZA_API, src.POLYPIZZA_HOSTS, src.SMITHSONIAN_API, lib.MAX_MODEL_TRIANGLES) = saved
         for env, value in ((src.POLYPIZZA_KEY_ENV, saved_key), (src.SMITHSONIAN_KEY_ENV, saved_si_key)):
@@ -2974,9 +2976,10 @@ def part9(tmp: Path) -> None:
     import structures
 
     srv = Routes()
-    saved = (MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL, X.COD_SEARCH, X.COD_CIF, MM.CARTOON_MAX_RESIDUES)
+    saved = (MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL, list(X.COD_HOSTS), MM.CARTOON_MAX_RESIDUES)
     MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL = srv.base + "/download", srv.base + "/search", srv.base + "/graphql"
-    X.COD_SEARCH, X.COD_CIF = srv.base + "/cod/result", srv.base + "/cod/{id}.cif"
+    X.COD_HOSTS[:] = [srv.base + "/cod"]
+    X._ANSWERED.clear()
     structures._CACHE.clear()
 
     def info_entry(pdb_id, title, molecules=(), keywords=""):
@@ -3081,7 +3084,7 @@ def part9(tmp: Path) -> None:
         r = MM.build(req("9HBB"), tmp / "mm" / "big")
         check(r.ok and r.details["style"] == "surface" and "too many for a cartoon" in " ".join(r.details["notes"]),
               "too many residues for a cartoon: a surface, with a note")
-        MM.CARTOON_MAX_RESIDUES = saved[5]
+        MM.CARTOON_MAX_RESIDUES = saved[4]
         hb_info = MM.entries_info(["9HBB"])["9HBB"]
         check(MM.resolve("pdb: 9HBB hemoglobin")["pdb_id"] == "9HBB" and MM.mentions(hb_info, ["hemoglobin"])
               and not MM.mentions(hb_info, ["insulin"]), "id forms and name checks (haemoglobin = hemoglobin)")
@@ -3179,7 +3182,7 @@ def part9(tmp: Path) -> None:
               and not entry_problems(r.entry), "one node per element plus the cell edges; a valid entry")
         balls = {}
         if r.ok:
-            parts, _ = X.build_parts(X.fetch("1000041"), X.cell_sites(X.fetch("1000041")), 1, False, "standard",
+            parts, _ = X.build_parts(X.fetch("1000041")[0], X.cell_sites(X.fetch("1000041")[0]), 1, False, "standard",
                                      {"Na": 1, "Cl": -1})
             for name in ("Na", "Cl"):   # the balls: as wide as they are long (not the sticks)
                 spans = [np.ptp(m.vertices, axis=0) for m in parts.meshes[name]]
@@ -3206,9 +3209,27 @@ def part9(tmp: Path) -> None:
         r1 = X.build(req("halite NaCl"), tmp / "cr" / "again")
         check(r1.ok and r1.files["model"].read_bytes() == (tmp / "cr" / "nacl" / "model.glb").read_bytes(),
               "byte-identical")
+        srv.file("/codmain/result", b"refused", status=403)   # a refusal is never retried: fast
+        X.COD_HOSTS[:] = [srv.base + "/codmain", srv.base + "/cod"]
+        X._ANSWERED.clear()
+        structures._CACHE.clear()
+        r = X.build(req("halite NaCl"), tmp / "cr" / "mirror")
+        asked_main = sum(h.startswith("/codmain/") for h in srv.hits)
+        r2 = X.build(req("COD 1000099"), tmp / "cr" / "mirror2")
+        check(r.ok and r2.ok and r.details["cif_url"].startswith(srv.base + "/cod/")
+              and r.entry["provenance"]["source_url"] == r.details["cif_url"]
+              and asked_main == 1 and sum(h.startswith("/codmain/") for h in srv.hits) == 1,
+              "the main COD host failing: the mirror answers, is recorded, and is asked first after that")
+        srv.file("/cod/result", b"down", status=403)
+        X.COD_HOSTS[:] = [srv.base + "/codmain", srv.base + "/cod"]
+        X._ANSWERED.clear()
+        structures._CACHE.clear()
+        r = X.build(req("quartz SiO2"), tmp / "cr" / "nohost")
+        check(not r.ok and "no Crystallography Open Database host answered" in r.reason
+              and "/codmain/" in r.reason and "/cod/" in r.reason, "every COD host failing: both errors in the reason")
     finally:
         srv.close()
-        (MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL, X.COD_SEARCH, X.COD_CIF, MM.CARTOON_MAX_RESIDUES) = saved
+        (MM.RCSB_FILES, MM.RCSB_SEARCH, MM.RCSB_GRAPHQL, X.COD_HOSTS[:], MM.CARTOON_MAX_RESIDUES) = saved
         structures._CACHE.clear()
 
 

@@ -364,7 +364,10 @@ parameters of the provided shapes join it in #109. Seeding:
   LLM calls and narration use): those HTTP statuses, timeouts, refused, reset or
   cut-off connections, a temporary DNS failure, a proxy answering 429/5xx. A host
   that doesn't exist, a proxy refusing the host (e.g. 403), a certificate that fails
-  verification and other 4xx fail at once;
+  verification and other 4xx fail at once. On Windows and macOS certificates are checked
+  by the operating system's own verifier (`truststore`), which fetches a root or
+  intermediate certificate the machine hasn't cached; Python's own fails there for some
+  sites (the PDB) that a browser opens. Verification is never turned off;
 - never stops for one entry: any failure fails only that entry, with its reason. An
   entry refused because another run wrote to the library meanwhile is retried once
   against the current library.
@@ -653,6 +656,9 @@ mmCIF with its assemblies, helices and sheets, and small-molecule CIF with its s
   `single_strand`. No data source: the entry is the project's own (CC0-1.0).
 - **`crystal`** (`crystal.py`): a crystal's unit cell, or a 2 x 2 x 2 block (`block`), from the
   Crystallography Open Database (CC0).
+  - *Where.* COD's main site, then its Granada mirror (qiserver.ugr.es) when the main site
+    fails (a timeout, a 5xx, a refusal; a 404 is an answer). The host that answered is
+    asked first for the rest of the run, and the CIF's URL is the entry's `source_url`.
   - *Finding the entry.* The input is a COD id, a mineral or compound name, a formula, or a
     name with a formula ("halite NaCl"). A name is searched as text and must be the entry's
     mineral, common or chemical name; a formula must match its composition. If no entry has

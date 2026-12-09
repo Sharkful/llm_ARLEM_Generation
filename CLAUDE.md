@@ -432,7 +432,9 @@ not reused. Built so far:
   store then reloads, so retry; `seed` retries once itself). Names and aliases are
   compared ignoring case. Downloads use the shared retry policy
   (`Code/Benchmark/transient_policy.py`, without importing `benchmark`); a proxy refusal,
-  an unknown host or a bad certificate fails at once.
+  an unknown host or a bad certificate fails at once. On Windows and macOS certificates are
+  checked by the OS's own verifier (`truststore`), which fetches roots Python's doesn't have
+  (the PDB failed without it); never turned off.
 - **`seed_assets.json`**: what git tracks instead of assets. The moon-lab built-ins
   (descriptions only; matched, never shipped; kept equal to `lab_metrics.KNOWN_PREFABS` /
   `KNOWN_TEXTURES` by the smoke test) and the 15 real Solar System Scope 2k maps (CC-BY
@@ -477,7 +479,8 @@ not reused. Built so far:
   (or inferred when the common charges balance), or `space_filling` (always for metals), with
   cell edges. Bases use one recorded color key (`structures.BASE_COLORS`); nucleic-acid chains
   never take a base color. Network access goes through `structures.http_get` (the library's
-  download policy, cached per process).
+  download policy, cached per process). COD is asked at its main site, then its Granada mirror
+  (`crystal.COD_HOSTS`; the one that answered goes first; the CIF's URL is the `source_url`).
 - **`sources.py`** + **`search_assets.py`** (#110): search for `search`-routed assets. Sources so
   far: Poly Haven (CC0; `/search`, glTF converted to GLB; a User-Agent naming the software is
   required), NASA 3D Resources (GitHub tree, `.glb`, Git LFS pointers followed), ambientCG

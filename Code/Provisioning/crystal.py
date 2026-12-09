@@ -54,9 +54,12 @@ import structures  # noqa: E402
 from builders import BuilderInfo, BuildRequest, BuildResult  # noqa: E402
 from structures import Parts, StructureError  # noqa: E402
 
-# Tests point these at a mock server.
-COD_SEARCH = "https://www.crystallography.net/cod/result"
-COD_CIF = "https://www.crystallography.net/cod/{id}.cif"
+# COD's main site, then its Granada mirror (the same database and pages). A host that
+# fails (a timeout, a 5xx, a refusal) is passed over for the next; the one that last
+# answered is asked first for the rest of the run. Tests point these at a mock server.
+COD_HOSTS = ["https://www.crystallography.net/cod", "https://qiserver.ugr.es/cod"]
+COD_SEARCH = "result"
+COD_CIF = "{id}.cif"
 COD_PAGE = "https://www.crystallography.net/cod/{id}.html"
 COD_LICENSE_URL = "https://www.crystallography.net/cod/"
 
@@ -104,8 +107,25 @@ COMMON_CHARGES = {"Li": 1, "Na": 1, "K": 1, "Rb": 1, "Cs": 1, "Ag": 1, "Mg": 2, 
 # ── Finding the entry ─────────────────────────────────────────────────
 
 
-def _get(url: str) -> Optional[bytes]:
-    return structures.http_get(url, "Crystallography Open Database")
+_ANSWERED: list[str] = []   # the host that last answered, asked first
+
+
+def _get(path: str) -> tuple[Optional[bytes], str]:
+    """``path`` from the first COD host that answers: (body, the URL it came from). A 404
+    is an answer (no such entry), not a reason to ask the mirror."""
+    hosts = [h for h in _ANSWERED if h in COD_HOSTS] + [h for h in COD_HOSTS if h not in _ANSWERED]
+    errors = []
+    for host in hosts:
+        url = f"{host}/{path}"
+        try:
+            body = structures.http_get(url, "Crystallography Open Database")
+        except StructureError as exc:
+            errors.append(str(exc))
+            continue
+        _ANSWERED[:] = [host]
+        return body, url
+    raise StructureError("; ".join(errors) if len(errors) == 1 else
+                         "no Crystallography Open Database host answered: " + "; ".join(errors))
 
 
 def parse_formula(text: str) -> Optional[dict[str, float]]:
@@ -171,7 +191,7 @@ def _norm(text: str) -> str:
 
 
 def _rows(params: dict) -> list[dict]:
-    body = _get(f"{COD_SEARCH}?{urllib.parse.urlencode({**params, 'format': 'json'})}")
+    body, _ = _get(f"{COD_SEARCH}?{urllib.parse.urlencode({**params, 'format': 'json'})}")
     if not body:
         return []
     try:
@@ -254,9 +274,9 @@ def find(text: str) -> dict:
 
 
 def fetch(cod_id: str):
-    """The entry's gemmi SmallStructure."""
+    """The entry's gemmi SmallStructure, and the URL its CIF came from."""
     import gemmi
-    body = _get(COD_CIF.format(id=cod_id))
+    body, url = _get(COD_CIF.format(id=cod_id))
     if body is None:
         raise StructureError(f"the Crystallography Open Database has no entry {cod_id}")
     try:
@@ -267,7 +287,7 @@ def fetch(cod_id: str):
                              f"{' '.join(str(exc).split())[:200]})") from exc
     if not ss.sites:
         raise StructureError(f"COD {cod_id}'s file has no atom sites")
-    return ss
+    return ss, url
 
 
 # ── Atoms in the drawn cells ──────────────────────────────────────────
@@ -419,7 +439,7 @@ def build(request: BuildRequest, out_dir: Path) -> BuildResult:
         found = find(request.input)
         if found["note"]:
             notes.append(found["note"])
-        ss = fetch(found["cod_id"])
+        ss, cif_url = fetch(found["cod_id"])
         sites = cell_sites(ss)
         symbols = [s.element.name for _, s in sites]
         charge_of = None
@@ -469,7 +489,7 @@ def build(request: BuildRequest, out_dir: Path) -> BuildResult:
         "triangles": built["triangles"],
         "provenance": {
             "method": "builder", "source_site": "Crystallography Open Database",
-            "page_url": COD_PAGE.format(id=cod_id), "source_url": COD_CIF.format(id=cod_id),
+            "page_url": COD_PAGE.format(id=cod_id), "source_url": cif_url,
             "record_id": cod_id, "title": title, "license": "CC0-1.0", "license_url": COD_LICENSE_URL,
             "modifications": [f"{look}, built from the CIF's symmetry-expanded sites",
                               "scaled to fit a unit cube"],
@@ -477,7 +497,8 @@ def build(request: BuildRequest, out_dir: Path) -> BuildResult:
         },
     }
     details = {
-        "cod_id": cod_id, "title": title, "formula": formula, "space_group": sg, "cell": cell,
+        "cod_id": cod_id, "cif_url": cif_url, "title": title, "formula": formula, "space_group": sg,
+        "cell": cell,
         "matched_by": found["matched_by"], "candidates": found["candidates"],
         "alternatives": found["alternatives"], "form": form, "style": style,
         "sites_in_cell": len(sites), "atoms_drawn": last.get("atoms"), "bonds": last.get("bonds"),
