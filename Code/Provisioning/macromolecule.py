@@ -188,15 +188,21 @@ def name_words(text: str) -> list[str]:
     return [w for w in _norm(text).split() if len(w) >= 4 and w not in GENERIC_WORDS]
 
 
-def mentions(info: dict, words: list[str]) -> bool:
+def mentions(info: dict, words: list[str], every: bool = False) -> bool:
     """Whether the entry's title, keywords or molecule names mention one of the words
-    (or a long word's stem: "polymerase" for "polymerases")."""
+    (``every``: all of them), or a long word's stem: "polymerase" for "polymerases"."""
     hay = _norm(" ".join([info.get("title", ""), info.get("keywords", ""), *info.get("molecules", [])]))
-    for w in words:
+
+    def found(w):
         stem = w[:-1] if w.endswith("s") else w
-        if stem in hay or (len(w) >= 8 and w[:7] in hay):
-            return True
-    return False
+        return stem in hay or (len(w) >= 8 and w[:7] in hay)
+    return all(found(w) for w in words) if every else any(found(w) for w in words)
+
+
+def id_words(text: str) -> list[str]:
+    """The words an entry given by id must all mention: the name's distinctive words, and
+    DNA / RNA when the name says which (an RNA polymerase is no DNA polymerase)."""
+    return name_words(text) + [w for w in ("dna", "rna") if w in _norm(text).split()]
 
 
 def _split_id(text: str) -> tuple[Optional[str], str]:
@@ -237,7 +243,8 @@ def resolve(text: str) -> dict:
     note = None
     if pdb_id:
         info = entries_info([pdb_id]).get(pdb_id)
-        if info and (not words or mentions(info, words)):
+        checks = id_words(rest)
+        if info and (not checks or mentions(info, checks, every=True)):
             return {"pdb_id": pdb_id, "title": info["title"], "matched_by": "id", "alternatives": [],
                     "note": None, "info": info}
         if not rest:
@@ -334,15 +341,24 @@ def polymer_kind(chain) -> Optional[str]:
 
 
 def secondary_structure(st) -> tuple[dict, str]:
-    """{(chain, seqnum, icode): "helix" | "strand"} from the entry's records."""
+    """{(chain, seqnum, icode): "helix" | "strand"} from the entry's records, marking the
+    chain's residues from the record's first to its last (insertion codes such as 82A
+    are residues of their own)."""
     ss = {}
+    order: dict[str, list] = {}
+    for ch in st[0]:
+        order.setdefault(ch.name, []).extend((r.seqid.num, r.seqid.icode) for r in ch)
 
     def mark(start, end, what):
         if start.chain_name != end.chain_name:
             return
-        a, b = start.res_id.seqid, end.res_id.seqid
-        for num in range(a.num, b.num + 1):
-            ss[(start.chain_name, num)] = what
+        ids = order.get(start.chain_name, [])
+        a = (start.res_id.seqid.num, start.res_id.seqid.icode)
+        b = (end.res_id.seqid.num, end.res_id.seqid.icode)
+        if a not in ids or b not in ids:
+            return
+        for num, icode in ids[ids.index(a):ids.index(b) + 1]:
+            ss[(start.chain_name, num, icode)] = what
 
     for h in st.helices:
         mark(h.start, h.end, "helix")
@@ -429,7 +445,7 @@ def _protein_cartoon(parts: Parts, ch, color_name, color, ss_map, ss_colors, det
     for res in ch.get_polymer():
         ca = res.find_atom("CA", "*")
         if ca is not None:
-            residues.append((_pos(ca), ss_map.get((ch.name, res.seqid.num))))
+            residues.append((_pos(ca), ss_map.get((ch.name, res.seqid.num, res.seqid.icode))))
     if not residues:
         return 0
     if estimated is not None and not any(s for _, s in residues):

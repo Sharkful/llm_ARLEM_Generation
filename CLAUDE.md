@@ -475,7 +475,8 @@ not reused. Built so far:
   distance field, marching cubes; automatic when a cartoon can't fit), or ball and stick.
   `dna`: idealized B-DNA (10.5 bp/turn, 3.4 A rise, 2 nm, grooves; helix, `ladder`,
   `single_strand`), CC0 project-made. `crystal`: a COD entry (id, name, formula, or name +
-  formula; the most common space group, no disorder, lowest R), symmetry-expanded, the cell
+  formula; an id is checked against a formula or name given with it; never a retracted entry;
+  the most common space group, no disorder, lowest R), symmetry-expanded, the cell
   drawn complete (or a 2x2x2 `block`), ball and stick with ionic radii where charges are known
   (or inferred when the common charges balance), or `space_filling` (always for metals), with
   cell edges. Bases use one recorded color key (`structures.BASE_COLORS`); nucleic-acid chains

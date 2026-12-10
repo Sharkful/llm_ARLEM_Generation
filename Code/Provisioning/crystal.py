@@ -110,9 +110,10 @@ COMMON_CHARGES = {"Li": 1, "Na": 1, "K": 1, "Rb": 1, "Cs": 1, "Ag": 1, "Mg": 2, 
 _ANSWERED: list[str] = []   # the host that last answered, asked first
 
 
-def _get(path: str) -> tuple[Optional[bytes], str]:
+def _get(path: str, valid=None, what: str = "") -> tuple[Optional[bytes], str]:
     """``path`` from the first COD host that answers: (body, the URL it came from). A 404
-    is an answer (no such entry), not a reason to ask the mirror."""
+    is an answer (no such entry), not a reason to ask the mirror; a reply ``valid(body)``
+    refuses (an error page sent as 200, e.g. "Too many connections") is a host failing."""
     hosts = [h for h in _ANSWERED if h in COD_HOSTS] + [h for h in COD_HOSTS if h not in _ANSWERED]
     errors = []
     for host in hosts:
@@ -121,6 +122,9 @@ def _get(path: str) -> tuple[Optional[bytes], str]:
             body = structures.http_get(url, "Crystallography Open Database")
         except StructureError as exc:
             errors.append(str(exc))
+            continue
+        if body and valid is not None and not valid(body):
+            errors.append(f"the Crystallography Open Database sent a reply that isn't {what} ({url})")
             continue
         _ANSWERED[:] = [host]
         return body, url
@@ -172,7 +176,7 @@ def parse_input(text: str) -> dict:
     if not text:
         raise StructureError("no crystal name, formula or COD id was given")
     m = _COD_ID.match(text)
-    cod_id, rest = (m.group(1), m.group(2)) if m else (None, text)
+    cod_id, rest = (m.group(1), m.group(2).strip()) if m else (None, text)
     words, formula = [], None
     for token in re.split(r"[\s,;()]+", rest):
         if not token:
@@ -183,21 +187,26 @@ def parse_input(text: str) -> dict:
         else:
             words.append(token)
     name = " ".join(words).strip()
-    return {"cod_id": cod_id, "name": name, "formula": formula}
+    return {"cod_id": cod_id, "name": name, "formula": formula, "rest": rest}
 
 
 def _norm(text: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).split())
 
 
+def _is_json(body: bytes) -> bool:
+    try:
+        json.loads(body.decode("utf-8"))
+        return True
+    except ValueError:
+        return False
+
+
 def _rows(params: dict) -> list[dict]:
-    body, _ = _get(f"{COD_SEARCH}?{urllib.parse.urlencode({**params, 'format': 'json'})}")
+    body, _ = _get(f"{COD_SEARCH}?{urllib.parse.urlencode({**params, 'format': 'json'})}", _is_json, "JSON")
     if not body:
         return []
-    try:
-        rows = json.loads(body.decode("utf-8"))
-    except ValueError as exc:
-        raise StructureError("the Crystallography Open Database sent a reply that isn't JSON") from exc
+    rows = json.loads(body.decode("utf-8"))
     if isinstance(rows, dict):   # some replies wrap the list
         rows = rows.get("results") or rows.get("data") or []
     return [r for r in rows if isinstance(r, dict) and str(r.get("file") or "").isdigit()]
@@ -240,7 +249,7 @@ def find(text: str) -> dict:
     q = parse_input(text)
     if q["cod_id"]:
         return {"cod_id": q["cod_id"], "row": {}, "matched_by": "id", "note": None, "alternatives": [],
-                "candidates": 1}
+                "candidates": 1, "query": q if (q["name"] or q["formula"]) else None}
     name, formula = q["name"], q["formula"]
     if name:
         rows = _rows({"text": name})
@@ -267,27 +276,63 @@ def find(text: str) -> dict:
         raise StructureError(f"{text!r} is not a crystal name, formula or COD id")
     else:
         note = None
-    rows = [r for r in rows if str(r.get("status") or "").lower() not in ("retracted", "withdrawn")] or rows
+    live = [r for r in rows if str(r.get("status") or "").lower() not in ("retracted", "withdrawn")]
+    if not live:
+        raise StructureError(f"every Crystallography Open Database entry found for {text!r} is retracted")
+    rows = live
     best, rest = choose(rows)
     return {"cod_id": str(best["file"]), "row": best, "matched_by": matched_by, "note": note,
             "alternatives": [_summary(r) for r in rest], "candidates": len(rows)}
 
 
 def fetch(cod_id: str):
-    """The entry's gemmi SmallStructure, and the URL its CIF came from."""
+    """The entry's gemmi SmallStructure, the URL its CIF came from, and its names
+    (mineral, common, systematic)."""
     import gemmi
-    body, url = _get(COD_CIF.format(id=cod_id))
+    body, url = _get(COD_CIF.format(id=cod_id), lambda b: b"data_" in b, "a CIF file")
     if body is None:
         raise StructureError(f"the Crystallography Open Database has no entry {cod_id}")
     try:
         doc = gemmi.cif.read_string(body.decode("utf-8", errors="replace"))
         ss = gemmi.make_small_structure_from_block(doc[0])
+        names = [gemmi.cif.as_string(v) for v in (doc[0].find_value(t) for t in (
+            "_chemical_name_mineral", "_chemical_name_common", "_chemical_name_systematic")) if v]
     except Exception as exc:   # a broken file fails this asset, not the run
         raise StructureError(f"can't read COD {cod_id}'s CIF file ({type(exc).__name__}: "
                              f"{' '.join(str(exc).split())[:200]})") from exc
     if not ss.sites:
         raise StructureError(f"COD {cod_id}'s file has no atom sites")
-    return ss, url
+    return ss, url, names
+
+
+def id_mismatch(ss, names: list[str], query: dict) -> Optional[str]:
+    """Why an entry given by id isn't the crystal named with it (its formula, else its
+    name), or None."""
+    if query["formula"]:
+        comp = Counter(s.element.name for _, s in cell_sites(ss))
+        if reduced({k: float(v) for k, v in comp.items()}) != reduced(query["formula"]):
+            return f"its atoms are {hill(dict(reduced(comp)))}, not {hill(query['formula'])}"
+    elif query["name"] and names:
+        key = _norm(query["name"])
+        if not any(key in _norm(n) for n in names):
+            return f"it is {names[0]!r}, not {query['name']!r}"
+    return None
+
+
+def locate(text: str, notes: list[str]):
+    """(found, structure, CIF URL): ``find`` and ``fetch``, with an id that isn't the named
+    crystal replaced by a search for the name or formula given with it (noted)."""
+    found = find(text)
+    ss, url, names = fetch(found["cod_id"])
+    query = found.get("query")
+    if query and (why := id_mismatch(ss, names, query)):
+        found = find(query["rest"])
+        found["note"] = "; ".join(x for x in (f"COD {query['cod_id']} was given, but {why}; searched instead",
+                                              found["note"]) if x)
+        ss, url, _ = fetch(found["cod_id"])
+    if found["note"]:
+        notes.append(found["note"])
+    return found, ss, url
 
 
 # ── Atoms in the drawn cells ──────────────────────────────────────────
@@ -436,10 +481,7 @@ def build(request: BuildRequest, out_dir: Path) -> BuildResult:
     n = 2 if "block" in request.options else 1
     notes: list[str] = []
     try:
-        found = find(request.input)
-        if found["note"]:
-            notes.append(found["note"])
-        ss, cif_url = fetch(found["cod_id"])
+        found, ss, cif_url = locate(request.input, notes)
         sites = cell_sites(ss)
         symbols = [s.element.name for _, s in sites]
         charge_of = None
@@ -466,7 +508,7 @@ def build(request: BuildRequest, out_dir: Path) -> BuildResult:
     cod_id, row = found["cod_id"], found["row"]
     comp = Counter(symbols)
     formula = " ".join(str(row.get("formula") or "").replace("-", " ").split()) or \
-        hill({k: float(v) for k, v in comp.items()})
+        hill(dict(reduced({k: float(v) for k, v in comp.items()})))
     title = (row.get("mineral") or row.get("commonname") or row.get("chemname")
              or ss.name or f"COD {cod_id}")
     title = " ".join(str(title).split())

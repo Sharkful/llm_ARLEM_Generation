@@ -3116,6 +3116,22 @@ def part9(tmp: Path) -> None:
         hb_info = MM.entries_info(["9HBB"])["9HBB"]
         check(MM.resolve("pdb: 9HBB hemoglobin")["pdb_id"] == "9HBB" and MM.mentions(hb_info, ["hemoglobin"])
               and not MM.mentions(hb_info, ["insulin"]), "id forms and name checks (haemoglobin = hemoglobin)")
+        rnap = {"title": "RNA POLYMERASE II ELONGATION COMPLEX", "keywords": "", "molecules": ["RNA polymerase"]}
+        e3 = {"title": "E3 UBIQUITIN LIGASE", "keywords": "LIGASE", "molecules": ["Ubiquitin ligase"]}
+        taq = {"title": "STRUCTURE OF TAQ DNA POLYMERASE", "keywords": "", "molecules": []}
+        check(MM.id_words("Taq DNA polymerase") == ["polymerase", "dna"]
+              and not MM.mentions(rnap, MM.id_words("Taq DNA polymerase"), every=True)
+              and not MM.mentions(e3, MM.id_words("human DNA ligase I"), every=True)
+              and MM.mentions(taq, MM.id_words("Taq DNA polymerase"), every=True),
+              "an id must match every distinctive word of the name, DNA or RNA included")
+        line = lambda rec, n, icode: ("ATOM  " + f"{rec:5d}" + "  CA  ALA A" + f"{n:4d}" + icode  # noqa: E731
+                                      + "   " + f"{float(rec):8.3f}{0.0:8.3f}{0.0:8.3f}" + "  1.00  0.00           C")
+        pdb = ("SHEET    1   A 1 ALA A  80  ALA A  82  0\n"
+               + "\n".join(line(k + 1, n, ic) for k, (n, ic) in enumerate(
+                   [(80, " "), (81, " "), (82, " "), (82, "A"), (82, "B"), (83, " ")])) + "\nEND\n")
+        ss_map, _ = MM.secondary_structure(gemmi.read_pdb_string(pdb))
+        check(ss_map.get(("A", 82, " ")) == "strand" and ("A", 82, "A") not in ss_map and ("A", 82, "B") not in ss_map,
+              "secondary structure keeps insertion codes apart: a strand ending at 82 doesn't take 82A, 82B")
 
         # ── dna ──
         cases = {"12 base pairs": 12, "two turns": 21, "1.5 turns": 16, "ATGCGT": 6, "DNA double helix": 21,
@@ -3196,7 +3212,8 @@ def part9(tmp: Path) -> None:
               == X.reduced(X.parse_formula("Si3O6")) and X.hill({"Na": 1, "Cl": 1}) == "Cl Na"
               and X.hill({"H": 4, "C": 1, "O": 1}) == "C H4 O" and X.parse_formula("Quartz") is None,
               "formulas compare by composition; Hill order with spaces, as COD writes it")
-        check(X.parse_input("halite NaCl") == {"cod_id": None, "name": "halite", "formula": {"Na": 1.0, "Cl": 1.0}}
+        check(X.parse_input("halite NaCl") == {"cod_id": None, "name": "halite", "formula": {"Na": 1.0, "Cl": 1.0},
+                                               "rest": "halite NaCl"}
               and X.parse_input("COD 9008564")["cod_id"] == "9008564", "inputs: a name and formula, a COD id")
         r = X.build(req("halite NaCl"), tmp / "cr" / "nacl")
         d = r.details if r.ok else {}
@@ -3230,8 +3247,19 @@ def part9(tmp: Path) -> None:
         check(r.ok and r.details["atoms_drawn"] == 18 and r.details["bonds"] == 16 and r.details["radii"] == "covalent",
               f"diamond: 18 atoms, 16 covalent bonds ({r.reason or (r.details['atoms_drawn'], r.details['bonds'])})")
         r = X.build(req("COD 1000099"), tmp / "cr" / "byid")
-        check(r.ok and r.details["matched_by"] == "id" and r.details["radii"] == "ionic" and not r.details["notes"],
-              "a COD id; charges from the file")
+        check(r.ok and r.details["matched_by"] == "id" and r.details["radii"] == "ionic" and not r.details["notes"]
+              and r.details["formula"] == "Cl Na", "a COD id; charges from the file; the formula, not the cell's contents")
+        r = X.build(req("COD 1000041 halite NaCl"), tmp / "cr" / "idok")
+        check(r.ok and r.details["cod_id"] == "1000041" and r.details["matched_by"] == "id"
+              and not any("was given" in x for x in r.details["notes"]), "a COD id with its own name and formula is kept")
+        r = X.build(req("COD 1000099 diamond C"), tmp / "cr" / "idwrong")
+        check(r.ok and r.details["cod_id"] == "9008564" and r.details["matched_by"] == "name and formula"
+              and any("COD 1000099 was given, but its atoms are Cl Na" in x for x in r.details["notes"]),
+              "a COD id that isn't the named crystal is replaced by a search, with a note")
+        srv.json("/cod/result", [{"file": "1000002", "formula": "- Cl Na -", "mineral": "Oldite", "sg": "F m -3 m",
+                                  "status": "retracted"}], query={"text": "oldite", "format": "json"})
+        r = X.build(req("oldite"), tmp / "cr" / "retracted")
+        check(not r.ok and "is retracted" in r.reason, "only retracted entries match: fails, never drawn")
         r = X.build(req("unobtainium"), tmp / "cr" / "none")
         check(not r.ok and "no entry named 'unobtainium'" in r.reason, "an unknown name fails, saying why")
         r1 = X.build(req("halite NaCl"), tmp / "cr" / "again")
@@ -3248,6 +3276,15 @@ def part9(tmp: Path) -> None:
               and r.entry["provenance"]["source_url"] == r.details["cif_url"]
               and asked_main == 1 and sum(h.startswith("/codmain/") for h in srv.hits) == 1,
               "the main COD host failing: the mirror answers, is recorded, and is asked first after that")
+        srv.file("/codmain/result", b"<html>Unable to connect to the database: Too many connections</html>")
+        srv.file("/codmain/1000099.cif", b"<html>Too many connections</html>")
+        X.COD_HOSTS[:] = [srv.base + "/codmain", srv.base + "/cod"]
+        for text in ("halite NaCl", "COD 1000099"):
+            X._ANSWERED.clear()
+            structures._CACHE.clear()
+            r = X.build(req(text), tmp / "cr" / f"page_{text[:3]}")
+            check(r.ok and r.details["cif_url"].startswith(srv.base + "/cod/"),
+                  f"an error page sent with 200 by the main COD host: the mirror answers ({text})")
         srv.file("/cod/result", b"down", status=403)
         X.COD_HOSTS[:] = [srv.base + "/codmain", srv.base + "/cod"]
         X._ANSWERED.clear()

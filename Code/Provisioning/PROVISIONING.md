@@ -628,8 +628,9 @@ mmCIF with its assemblies, helices and sheets, and small-molecule CIF with its s
 - **`macromolecule`** (`macromolecule.py`): a protein, DNA, RNA or complex from the RCSB
   Protein Data Bank (CC0).
   - *Finding the entry.* The input is a PDB id, an id with the molecule's name ("4HHB
-    hemoglobin"), or a name. An id is looked up (Data API, GraphQL); a name given with it
-    must appear in the entry's title, keywords or molecule names (spelling variants such as
+    hemoglobin"), or a name. An id is looked up (Data API, GraphQL); every distinctive word
+    of a name given with it, and DNA or RNA when named, must appear in the entry's title,
+    keywords or molecule names (spelling variants such as
     haemoglobin are folded), else the id is treated as a mistake and the name is searched
     (full-text search). Of the ten best-scored hits, the first that names the molecule and
     whose title doesn't show only part of it (a domain, fragment, terminus, peptide...) is
@@ -662,12 +663,15 @@ mmCIF with its assemblies, helices and sheets, and small-molecule CIF with its s
 - **`crystal`** (`crystal.py`): a crystal's unit cell, or a 2 x 2 x 2 block (`block`), from the
   Crystallography Open Database (CC0).
   - *Where.* COD's main site, then its Granada mirror (qiserver.ugr.es) when the main site
-    fails (a timeout, a 5xx, a refusal; a 404 is an answer). The host that answered is
+    fails (a timeout, a 5xx, a refusal, or a reply that isn't JSON or a CIF, such as an
+    error page sent as 200; a 404 is an answer). The host that answered is
     asked first for the rest of the run, and the CIF's URL is the entry's `source_url`.
   - *Finding the entry.* The input is a COD id, a mineral or compound name, a formula, or a
     name with a formula ("halite NaCl"). A name is searched as text and must be the entry's
     mineral, common or chemical name; a formula must match its composition. If no entry has
-    the name, the formula is searched instead (with a note). Among the matches: not
+    the name, the formula is searched instead (with a note). An id given with a formula
+    (else a name) must match the CIF's atoms (else its names), or the name and formula are
+    searched instead, with a note. Retracted entries are never drawn. Among the matches: not
     retracted, the most common space group (a mineral's usual form is its most studied
     one), no disorder, the lowest R factor, the lowest id; the next four recorded as
     `alternatives`.
