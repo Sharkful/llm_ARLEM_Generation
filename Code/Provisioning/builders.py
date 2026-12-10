@@ -43,6 +43,8 @@ class BuilderInfo:
     # (Provenance.builder_version), so build_assets --save replaces an entry an older
     # version made (never a newer or a reviewed one).
     version: int = 1
+    # Checks a plan's builder_input: a problem sentence for the route step's reask, or None.
+    check_input: Optional[Callable[[str], Optional[str]]] = None
 
     def option_names(self) -> tuple[str, ...]:
         return tuple(o for o, _ in self.options)

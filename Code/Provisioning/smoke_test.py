@@ -3030,6 +3030,34 @@ def part9(tmp: Path) -> None:
         check({b.name for b in builders.registry()} >= {"molecule", "macromolecule", "dna", "crystal"}
               and {"builder:macromolecule", "builder:dna", "builder:crystal"} <= set(routing.routes_for("model")),
               "the three builders are registered and offered as routes")
+        check(MM.check_input("DNA helicase") and MM.check_input("4HHB") and MM.check_input("1000 residues ligase")
+              and MM.check_input("4HHB hemoglobin") is None and MM.check_input("pdb 1bna B-DNA") is None,
+              "a macromolecule input must lead with a PDB id and name the molecule")
+        import audit
+        p9_lab = tmp / "p9_lab_output.json"
+        p9_lab.write_text(json.dumps(tiny_lab()))
+        helix_req = {(q.kind, q.key): q for q in audit.audit_lab(audit.load_lab(p9_lab))}[("model", "dnahelixprefab")]
+        mm_base = {"name": "dnaHelixPrefab", "kind": "model", "description": "d", "search_keywords": ["a", "b"],
+                   "form": "structure", "route": "builder:macromolecule", "reason": "r"}
+        try:
+            with routing.routing_scope([helix_req]):
+                routing.LabAssetPlan.model_validate({"assets": [{**mm_base, "builder_input": "DNA helicase"}]})
+            check(False, "routing refuses a macromolecule input with no PDB id (one reask)")
+        except lib.ValidationError as exc:
+            check("start with the PDB id" in str(exc), "routing refuses a macromolecule input with no PDB id (one reask)")
+        with routing.routing_scope([helix_req]):
+            ok_plan = routing.LabAssetPlan.model_validate({"assets": [{**mm_base, "builder_input": "4ESV DnaB helicase"}]})
+        check(ok_plan.assets[0].builder_input == "4ESV DnaB helicase", "...and accepts an id with the name")
+        serve_search("DNA helicase", ["9DOM", "9OFF", "9HEL", "9RNG"])
+        serve_info(["9DOM", "9OFF", "9HEL", "9RNG"], [
+            info_entry("9DOM", "N-TERMINAL DOMAIN OF DNAB HELICASE", ["Replicative DNA helicase"]),
+            info_entry("9OFF", "A KINASE IN COMPLEX", ["Kinase"]),
+            info_entry("9HEL", "HEXAMERIC DNA HELICASE BOUND TO DNA", ["Replicative DNA helicase"]),
+            info_entry("9RNG", "ANOTHER HELICASE RING", ["Helicase"])])
+        found = MM.resolve("DNA helicase")
+        check(found["pdb_id"] == "9HEL" and [a["pdb_id"] for a in found["alternatives"]] == ["9RNG", "9DOM", "9OFF"]
+              and "passed over 9DOM, 9OFF" in (found["note"] or ""),
+              "a name search passes over a single domain and an entry not naming the molecule, saying so")
         r = MM.build(req("9HBB hemoglobin"), tmp / "mm" / "cartoon")
         d = r.details if r.ok else {}
         check(r.ok and d["style"] == "cartoon" and d["assembly"] == "1" and d["copies"] == 2

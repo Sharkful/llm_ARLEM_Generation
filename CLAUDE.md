@@ -467,8 +467,9 @@ not reused. Built so far:
   an older version of the same builder made, never a newer or reviewed one).
 - **`macromolecule.py`**, **`dna.py`**, **`crystal.py`** + **`structures.py`** (#114): three more
   builders, read with `gemmi`. `macromolecule`: an RCSB PDB entry (id, id + name checked against
-  the entry's title and molecule names, or a full-text search with the next four as
-  `alternatives`), its biological assembly 1, drawn as a cartoon (alpha-carbon tube, helix
+  the entry's title and molecule names, or a full-text search that passes over fragments and
+  single domains, with the next four as `alternatives`; routing must give an id and name,
+  checked by `BuilderInfo.check_input` in the one reask), its biological assembly 1, drawn as a cartoon (alpha-carbon tube, helix
   cylinders, strand arrows from the helix/sheet records or estimated; nucleic acids as a phosphate
   tube with base rungs; ligands by element; chains colored apart), or a molecular surface (grid,
   distance field, marching cubes; automatic when a cartoon can't fit), or ball and stick.

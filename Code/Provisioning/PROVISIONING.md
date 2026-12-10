@@ -631,8 +631,13 @@ mmCIF with its assemblies, helices and sheets, and small-molecule CIF with its s
     hemoglobin"), or a name. An id is looked up (Data API, GraphQL); a name given with it
     must appear in the entry's title, keywords or molecule names (spelling variants such as
     haemoglobin are folded), else the id is treated as a mistake and the name is searched
-    (full-text search, best score first). A search records the next four entries as
-    `alternatives` for a reviewer.
+    (full-text search). Of the ten best-scored hits, the first that names the molecule and
+    whose title doesn't show only part of it (a domain, fragment, terminus, peptide...) is
+    taken, with a note naming those passed over; the next four are recorded as
+    `alternatives` for a reviewer. A name alone is a weak query (the first live check took
+    an N-terminal domain for "DNA helicase"), so the route step must lead with an id:
+    `BuilderInfo.check_input` refuses a `builder:macromolecule` input without one, or
+    without the name after it, in the routing reask.
   - *Coordinates.* The gzipped mmCIF; hydrogens, waters and alternative conformations
     dropped; the first model. The **biological assembly** (assembly 1) is drawn when the
     entry defines one, up to 1.5 million atoms, else the deposited chains.
@@ -676,7 +681,7 @@ mmCIF with its assemblies, helices and sheets, and small-molecule CIF with its s
     sticks; a crystal of metals only is always drawn this way.
 
 The PDB and COD searches are only as good as the names given; the route step is asked for
-a well-known id with the name (PDB) or a mineral name with the formula (COD), and every
+a well-known id with the name (PDB, required) or a mineral name with the formula (COD), and every
 choice is recorded with its alternatives for the reviewer (#116).
 
 **`build_assets.py`** builds everything a dry-run plan routed to a builder until the

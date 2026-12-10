@@ -199,13 +199,39 @@ def mentions(info: dict, words: list[str]) -> bool:
     return False
 
 
+def _split_id(text: str) -> tuple[Optional[str], str]:
+    """(PDB id or None, the rest). An id has a letter after its first digit, so
+    '1000 residues' isn't one."""
+    m = _PDB_ID.match(text)
+    if m and re.search(r"[A-Za-z]", m.group(1)[1:]):
+        return m.group(1).upper(), m.group(2)
+    return None, text
+
+
+def check_input(text: str) -> Optional[str]:
+    """The route step's builder_input must lead with a PDB id: a name alone is a text
+    search, which ranks fragments and single domains as readily as the whole molecule."""
+    pdb_id, rest = _split_id(" ".join((text or "").split()))
+    if not pdb_id:
+        return "start with the PDB id of a well-known structure of the whole molecule, then its name " \
+               "(e.g. '4HHB hemoglobin')"
+    if not re.search(r"[A-Za-z]{2,}", rest):
+        return f"add the molecule's name after {pdb_id}, so a wrong id can be caught"
+    return None
+
+
+# Titles of entries that show only part of a molecule; a name search passes over them
+# when an entry of the whole molecule is among the hits.
+_PARTIAL = re.compile(r"\b(domains?|fragments?|n-?terminal|c-?terminal|terminus|peptides?|"
+                      r"truncat\w*|motifs?|subdomains?|segments?|linkers?)\b", re.I)
+
+
 def resolve(text: str) -> dict:
     """{pdb_id, title, matched_by, alternatives, note, info} for the builder input."""
     text = " ".join((text or "").split())
     if not text:
         raise StructureError("no PDB id or molecule name was given")
-    m = _PDB_ID.match(text)
-    pdb_id, rest = (m.group(1).upper(), m.group(2)) if m and re.search(r"[A-Za-z]", m.group(1)[1:]) else (None, text)
+    pdb_id, rest = _split_id(text)
     rest = re.sub(r"^[\s,:;()\-]+|[\s()]+$", "", rest or "")
     words = name_words(rest)
     note = None
@@ -222,12 +248,19 @@ def resolve(text: str) -> dict:
     if not ids:
         raise StructureError(f"the Protein Data Bank search found nothing for {rest!r}"
                              + (f" ({note})" if note else ""))
-    infos = entries_info(ids[:1 + ALTERNATIVES])
-    picked = next((i for i in ids if i in infos), None)
-    if picked is None:
+    infos = entries_info(ids)
+    found = [i for i in ids if i in infos]
+    if not found:
         raise StructureError(f"the Protein Data Bank has no details for the entries found for {rest!r}")
-    alternatives = [{"pdb_id": i, "title": infos[i]["title"]} for i in ids[:1 + ALTERNATIVES]
-                    if i in infos and i != picked]
+    # In score order, entries that name the molecule and show all of it first.
+    ranked = sorted(found, key=lambda i: (not mentions(infos[i], words) if words else False,
+                                          bool(_PARTIAL.search(infos[i]["title"]))))
+    picked = ranked[0]
+    if ranked[0] != found[0]:
+        skipped = found[:found.index(picked)]
+        why = (f"passed over {', '.join(skipped)} (a fragment or a single domain, or not naming {rest!r})")
+        note = f"{note}; {why}" if note else why
+    alternatives = [{"pdb_id": i, "title": infos[i]["title"]} for i in ranked[1:1 + ALTERNATIVES]]
     return {"pdb_id": picked, "title": infos[picked]["title"], "matched_by": "search",
             "alternatives": alternatives, "note": note, "info": infos[picked]}
 
@@ -730,11 +763,14 @@ INFO = BuilderInfo(
                 "as a cartoon with chains colored apart (helices as cylinders, strands as arrows, DNA "
                 "with colored base rungs) or as a molecular surface. Not small molecules (molecule) or "
                 "a generic idealized DNA helix (dna).",
-    needs="a well-known PDB id followed by the molecule's name when you know one (e.g. '4HHB hemoglobin', "
-          "'1BNA B-DNA dodecamer'), else just the molecule's name (e.g. 'DNA ligase')",
+    needs="the PDB id of a well-known structure that shows the molecule the way a textbook does (the "
+          "whole molecule or its usual assembly, not one domain or a fragment), then the molecule's name "
+          "(e.g. '4HHB hemoglobin', '1BNA B-DNA dodecamer'). The id is checked against the name; a wrong "
+          "one falls back to a search by the name",
     options=OPTIONS,
     build=build,
     version=VERSION,
+    check_input=check_input,
 )
 
 
