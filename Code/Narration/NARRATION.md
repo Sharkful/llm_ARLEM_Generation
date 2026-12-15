@@ -188,11 +188,11 @@ This section covers the names, the audio and the zip itself.
   as written, never trimmed, and the extension is a lowercase `.wav`, because
   the headset's filesystem is case-sensitive. Format: **WAV, 24 kHz, 16-bit
   PCM, mono**.
-- **The lab JSON ships in our v2.0 format as is,** with the clip renames and
-  drops above applied. The headset currently reads the older Transmission
-  format, so it needs a matching update to read v2.0; that work is outside this
-  repo. `prototype_json_patcher.revert_lab()` converts v2.0 to Transmission if
-  that is ever needed.
+- **The lab JSON ships in our v2.0 format,** which the headset reads as it is
+  (`Code/HEADSET_CONTRACT.md`). Two things differ from the source lab in the
+  bundled copy: the clip renames and drops above, and colors written on a 0-1
+  scale, which are converted to the contract's 0-255
+  (`bundle.normalize_colors()`). The source lab file is never edited.
 - **Zips are reproducible:** entries are sorted with a fixed timestamp, so the
   same contents give the same bytes. Every folder has its own entry, so empty
   `Textures/` and `Videos/` survive unpacking. The zip is readable by everyone

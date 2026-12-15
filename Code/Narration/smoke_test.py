@@ -639,6 +639,13 @@ r, _ = provided("prov_shapes", lab_edit=lambda d: d["modules"][0]["objects"][1].
     prefab="torusPrimitive"))
 check(not any("torusPrimitive" in m for m in r.missing),
       "a shape the headset builds (torus, arrow, panel ...) needs no file")
+r, _ = provided("prov_tint_case", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(materials=["Tint"])))
+check(not any("no 'tint' material" in w for w in r.warnings),
+      "a material named Tint counts: the headset compares the name ignoring case")
+r, _ = provided("prov_case_twins", edit=lambda f: (f / "Models" / "HEARTPREFAB.glb").write_bytes(glb()))
+check(has_error(r, "differ only in case") or sys.platform in ("win32", "darwin"),
+      "two model files whose names differ only in case are an error")
 r, _ = provided("prov_tris", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
     glb(triangles=bundle.MAX_MODEL_TRIANGLES + 1)))
 check(has_error(r, "over 50000"), "a model over the triangle budget is an error")
@@ -992,6 +999,13 @@ if HAVE_NARRATION:
           and "audioClip" not in b["modules"][2]["clips"][1]
           and edge["modules"][2]["clips"][1]["audioClip"] is not None,
           "renames and drops apply to the bundled copy only")
+    unit_lab = json.loads(json.dumps(edge))
+    unit_lab["modules"][0]["objects"] = [{"name": "a", "color": [0.2, 0.4, 1, 1]},
+                                         {"name": "b", "color": [10, 20, 30, 255]}]
+    converted = bundled_lab(unit_lab, plans)["modules"][0]["objects"]
+    check(converted[0]["color"] == [51, 102, 255, 255] and converted[1]["color"] == [10, 20, 30, 255]
+          and unit_lab["modules"][0]["objects"][0]["color"] == [0.2, 0.4, 1, 1],
+          "0-1 colors become 0-255 in the bundled copy only")
 
     fake = FakeTTS()
     edge_run = TMP / "runs" / "edge"

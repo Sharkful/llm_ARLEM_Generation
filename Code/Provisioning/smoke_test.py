@@ -185,6 +185,7 @@ def part1() -> None:
     sys.path.insert(0, str(ROOT / "Code" / "Narration"))
     import bundle as headset_bundle
     check(headset_bundle.BUILTIN_PREFABS == KNOWN_PREFABS
+          and set(headset_bundle.BUILTIN_SPELLING) == set(headset_bundle.BUILTIN_PREFABS)
           and headset_bundle.MAX_MODEL_TRIANGLES == lib.MAX_MODEL_TRIANGLES
           and headset_bundle.MAX_TEXTURE_SIDE == lib.MAX_TEXTURE_SIDE,
           "the bundle validator's built-ins and budgets match the library's (#105)")

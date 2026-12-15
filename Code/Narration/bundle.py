@@ -55,18 +55,17 @@ CREDITS_FILE = "CREDITS.txt"   # optional; not .json, since the headset opens th
 # The moon-lab prefabs built into the app, compared ignoring case (Unity's
 # Resources.Load does); kept equal to lab_metrics.KNOWN_PREFABS by the
 # provisioning smoke test. demoPrefab is the module's own system object.
-BUILTIN_PREFABS = frozenset({"sunprefab", "moveablesphere", "clickablesphere", "tinysphere",
-                             "textprefab", "robotidle", "demoprefab"})
+# BUILTIN_SPELLING is how the app spells them. Whether the headset loads one written
+# in another case has not been checked on a device, so a lab that does gets a warning.
+BUILTIN_SPELLING = {s.lower(): s for s in (
+    "SunPrefab", "moveableSphere", "clickableSphere", "tinySphere", "textPrefab",
+    "robotIdle", "demoPrefab")}
+BUILTIN_PREFABS = frozenset(BUILTIN_SPELLING)
 # In the app's Resources/Prefabs/ but not for labs: the headset's own nav button,
 # which it places itself in every module, and the empty container it builds shapes
 # and models in. They load, so they are not "missing"; a lab that names one gets a
 # warning.
 HEADSET_ONLY_PREFABS = frozenset({"demobuttonprefab", "labobject"})
-# How the app spells its built-ins. Whether the headset loads one written in another
-# case has not been checked on a device, so a lab that does gets a warning.
-BUILTIN_SPELLING = {s.lower(): s for s in (
-    "SunPrefab", "moveableSphere", "clickableSphere", "tinySphere", "textPrefab",
-    "robotIdle", "demoPrefab")}
 # The empty container the headset builds shapes and models in: a lab that names it
 # gets an object with nothing to see, so it counts as missing.
 HEADSET_CONTAINER = "labobject"
@@ -622,7 +621,8 @@ def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[st
             if info is None:
                 continue
             total += info["triangles"]
-            if TINT_MATERIAL in info["materials"]:
+            # The headset compares the material's name ignoring case
+            if any(isinstance(n, str) and n.lower() == TINT_MATERIAL for n in info["materials"]):
                 continue
             if isinstance(obj.get("name"), str):
                 untintable[obj["name"]] = prefab
@@ -638,11 +638,10 @@ def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[st
                 target = change.get("target") if isinstance(change, dict) else None
                 if not isinstance(target, str) or target not in untintable:
                     continue
-                for key in ("color", "texture"):
-                    if change.get(key) is not None:
-                        warn(f"clip {c} (module {m}) sets a {key} on {target!r}, but "
-                             f"{MODEL_DIR}/{untintable[target]}.glb has no {TINT_MATERIAL!r} "
-                             "material for it to paint")
+                if change.get("color") is not None:   # a clip change can't set a texture
+                    warn(f"clip {c} (module {m}) sets a color on {target!r}, but "
+                         f"{MODEL_DIR}/{untintable[target]}.glb has no {TINT_MATERIAL!r} "
+                         "material for it to paint")
         if total > MAX_MODULE_TRIANGLES:
             warn(f"module {m} shows {total} triangles of provided models, "
                  f"over {MAX_MODULE_TRIANGLES}")
@@ -780,8 +779,15 @@ def validate_bundle(path: Path | str, complete: bool = False) -> Report:
         for d in sorted(dirs):
             if d.startswith(prefix):
                 err(f"{d}/: {folder}/ must be flat (no subfolders)")
+        seen: dict[str, str] = {}     # file name ignoring case -> the first file with it
         for f in sorted(files):
             if not f.startswith(prefix) or "/" in f[len(prefix):]:
+                continue
+            first = seen.setdefault(f.lower(), f)
+            if first != f:
+                # The headset matches Models/ names ignoring case and loads only one;
+                # on Windows the two overwrite each other when the zip is unpacked.
+                err(f"{f} and {first} differ only in case")
                 continue
             stem, dot, got = f[len(prefix):].rpartition(".")
             if not dot or got != ext:

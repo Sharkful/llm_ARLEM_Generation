@@ -234,6 +234,9 @@ general answer rather than a special route for each case:
 
 ## Simple shapes (#109)
 
+*Decided 2026-12-15, not yet in the code: `routing.py` still offers six headset
+shapes and describes the other six as provided models, until #109 changes it.*
+
 The headset builds **sphere, cube, plane, quad, cylinder, capsule, arrow, cone,
 torus, dome, grid and panel** itself and applies the lab's `scale` and `color`; no
 file is shipped for these. The lab names one `<shape>Primitive` (`spherePrimitive`,
