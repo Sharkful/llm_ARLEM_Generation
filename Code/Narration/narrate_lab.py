@@ -163,8 +163,10 @@ def plan_clips(lab: dict) -> list[ClipPlan]:
 
 
 def bundled_lab(lab: dict, plans: list[ClipPlan]) -> dict:
-    """The lab as it goes into the zip: renamed audioClips set, dropped ones removed."""
+    """The lab as it goes into the zip: renamed audioClips set, dropped ones removed,
+    and colors written 0-1 converted to the 0-255 the headset contract asks for."""
     out = copy.deepcopy(lab)
+    bundle.normalize_colors(out)
     for p in plans:
         clip = out["modules"][p.module - 1]["clips"][p.clip - 1]
         if p.name_change == "dropped":

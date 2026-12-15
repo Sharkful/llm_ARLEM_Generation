@@ -207,7 +207,7 @@ check(has_error(broken("two_json", lambda f: (f / "Extra.json").write_text("{}",
       "a second JSON file is an error")
 check(has_error(broken("stray", lambda f: (f / "README.txt").write_text("x", encoding="utf-8")), "unexpected file"),
       "a stray file at the top is an error")
-check(has_error(broken("stray_dir", lambda f: (f / "Models").mkdir()), "unexpected folder"),
+check(has_error(broken("stray_dir", lambda f: (f / "Extras").mkdir()), "unexpected folder"),
       "an unexpected folder at the top is an error")
 
 
@@ -492,6 +492,226 @@ check(not bad and not skipped and bundled >= 100,
       f"{bundled}/{len(labs)} wave-2 json_lab labs bundle and validate"
       + (f"; skipped (no modules): {skipped[:3]}" if skipped else "")
       + (f"; failed: {bad[:3]}" if bad else ""))
+
+# ── Provided models and textures (#105, Code/HEADSET_CONTRACT.md) ─────
+
+
+def glb(triangles=1, materials=("tint",), image=None, required=(), external_image=False,
+        nodes=1, version=2) -> bytes:
+    """A minimal GLB written by hand: one mesh of ``triangles`` (non-indexed),
+    used by ``nodes`` nodes, with named materials and an optional embedded image."""
+    positions = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0) * triangles
+    binary = positions + (image or b"")
+    doc = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(positions)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3 * triangles,
+                       "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "nodes": [{"mesh": 0} for _ in range(nodes)],
+        "materials": [{"name": m} for m in materials],
+    }
+    if image is not None:
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": len(positions),
+                                   "byteLength": len(image)})
+        doc["images"] = [{"bufferView": 1, "mimeType": "image/jpeg"}]
+    if external_image:
+        doc["images"] = [{"uri": "texture.png"}]
+    if required:
+        doc["extensionsRequired"] = list(required)
+        doc["extensionsUsed"] = list(required)
+    js = json.dumps(doc).encode()
+    js += b" " * (-len(js) % 4)
+    binary += b"\0" * (-len(binary) % 4)
+    body = (struct.pack("<II", len(js), 0x4E4F534A) + js
+            + struct.pack("<II", len(binary), 0x004E4942) + binary)
+    return b"glTF" + struct.pack("<II", version, 12 + len(body)) + body
+
+
+def jpeg(w=4, h=2) -> bytes:
+    """JPEG header bytes with a frame size (the validator reads headers only)."""
+    app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0"
+    sof = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, h, w, 1) + b"\x01\x11\x00"
+    return b"\xff\xd8" + app0 + sof + b"\xff\xd9"
+
+
+PNG_1x1 = (b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR"
+           + struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0) + b"\0\0\0\0")
+
+check(bundle.image_size(jpeg(3000, 1500)) == ("jpeg", 3000, 1500)
+      and bundle.image_size(PNG_1x1) == ("png", 1, 1) and bundle.image_size(b"GIF89a") is None,
+      "image sizes are read from PNG and JPEG headers")
+info, problems = bundle.inspect_glb(glb(triangles=5, nodes=2, image=jpeg()))
+check(info and info["triangles"] == 10 and info["materials"] == ["tint"]
+      and info["images"] == [("jpeg", 4, 2)] and not problems,
+      "a GLB's triangles (per node using the mesh), material names and images are read")
+check(bundle.inspect_glb(glb(version=1))[0] is None and bundle.inspect_glb(b"PK\3\4")[0] is None,
+      "a glTF 1 file or a non-GLB can't be read")
+check(any("KHR_draco_mesh_compression" in p for p in
+          bundle.inspect_glb(glb(required=["KHR_draco_mesh_compression"]))[1])
+      and not bundle.inspect_glb(glb(required=["KHR_texture_transform"]))[1],
+      "a Draco-compressed GLB is refused; an extension glTFast reads is fine")
+
+
+def provided_lab():
+    """The sample lab with one provided model (tinted), one primitive and two textures."""
+    d = json.loads(json.dumps(lab))
+    objs = d["modules"][0]["objects"]
+    for o in d["modules"][0]["objects"] + [o for m in d["modules"][1:] for o in m["objects"]]:
+        o.pop("texture", None)
+        if bundle.provided_prefab(o["prefab"]):
+            o["prefab"] = "cubePrimitive"
+    objs[0].update(prefab="heartPrefab", color=[200, 30, 40, 255], texture="2k_moon")
+    objs[1].update(prefab="cubePrimitive", texture="valveSkin")
+    return d
+
+
+def provided(tag, edit=None, lab_edit=None, files=True):
+    d = provided_lab()
+    if lab_edit:
+        lab_edit(d)
+    f = build(d, fresh(tag))
+    if files:
+        (f / "Models").mkdir()
+        (f / "Models" / "heartPrefab.glb").write_bytes(glb(triangles=12))
+        (f / "Textures" / "2k_moon.jpg").write_bytes(jpeg())
+        (f / "Textures" / "valveSkin.jpg").write_bytes(jpeg())
+        (f / "CREDITS.txt").write_text("Textures/2k_moon.jpg\n  Solar System Scope, CC BY 4.0\n",
+                                       encoding="utf-8")
+    if edit:
+        edit(f)
+    return validate_bundle(zip_bundle(f)), validate_bundle(f, complete=True)
+
+
+r, rc = provided("prov_ok")
+check(r.ok and rc.ok and rc.complete and not r.missing and not r.warnings,
+      "Models/, Textures/ and CREDITS.txt: a complete bundle validates with no warnings")
+r, rc = provided("prov_none", files=False)
+check(r.ok and len(r.missing) == 3 and not rc.ok
+      and any("heartPrefab" in m and "Models/heartPrefab.glb" in m for m in r.missing)
+      and any("2k_moon" in m for m in r.missing),
+      "a model or texture the bundle lacks is listed as missing, an error only with complete=True")
+r, _ = provided("prov_case", edit=lambda f: (f / "Models" / "heartPrefab.glb").rename(
+    f / "Models" / "HeartPrefab.glb"))
+check(any("differs only in case" in m for m in r.missing),
+      "a file whose name differs only in case is missing, with a hint")
+r, _ = provided("prov_prim", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="CubePrimitive"))
+check(any("must be written 'cubePrimitive'" in m for m in r.missing),
+      "a primitive's name is exact")
+r, _ = provided("prov_navbutton", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="demoButtonPrefab"))
+check(not any("demoButtonPrefab" in m for m in r.missing)
+      and any("demoButtonPrefab" in w and "headset's own" in w for w in r.warnings),
+      "the headset's nav button prefab is in the app (not missing), but a lab using it is warned")
+r, _ = provided("prov_container", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="labObject"))
+check(any("labObject" in m and "empty container" in m for m in r.missing),
+      "the headset's empty container shows nothing, so a lab naming it has a missing model")
+r, _ = provided("prov_spelling", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="sunPrefab"))
+check(not any("sunPrefab" in m for m in r.missing)
+      and any("sunPrefab" in w and "'SunPrefab'" in w for w in r.warnings),
+      "a built-in not in the app's spelling is warned, with the app's spelling")
+def _clip_color(d):
+    objs = d["modules"][0]["objects"]
+    model = next(o for o in objs if o.get("prefab") == "heartPrefab")
+    d["modules"][0]["clips"][0].setdefault("changes", []).append(
+        {"target": model["name"], "color": [255, 0, 0, 255]})
+r, _ = provided("prov_clip_tint", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(materials=["skin"])), lab_edit=_clip_color)
+check(any("clip 1" in w and "no 'tint' material" in w for w in r.warnings),
+      "a clip change that colors a model with no tint material is warned")
+def glb_json(doc) -> bytes:
+    """A GLB holding only this JSON."""
+    js = json.dumps(doc).encode()
+    js += b" " * (-len(js) % 4)
+    return b"glTF" + struct.pack("<II", 2, 20 + len(js)) + struct.pack("<II", len(js), 0x4E4F534A) + js
+info, problems = bundle.inspect_glb(glb_json({
+    "asset": {"version": "2.0"}, "extensionsRequired": [{"x": 1}], "bufferViews": [5],
+    "accessors": [{"count": 300000}], "images": [{"bufferView": 0}],
+    "meshes": [{"primitives": [{"attributes": ["bad"]}, {"attributes": {"NORMAL": 0}}]}]}))
+check(info is not None and info["triangles"] == 0
+      and any("image 0 is not a readable" in p for p in problems),
+      "a GLB with malformed JSON is reported, not a crash, and a part with no positions counts 0")
+r, _ = provided("prov_shapes", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="torusPrimitive"))
+check(not any("torusPrimitive" in m for m in r.missing),
+      "a shape the headset builds (torus, arrow, panel ...) needs no file")
+r, _ = provided("prov_tint_case", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(materials=["Tint"])))
+check(not any("no 'tint' material" in w for w in r.warnings),
+      "a material named Tint counts: the headset compares the name ignoring case")
+r, _ = provided("prov_case_twins", edit=lambda f: (f / "Models" / "HEARTPREFAB.glb").write_bytes(glb()))
+check(has_error(r, "differ only in case") or sys.platform in ("win32", "darwin"),
+      "two model files whose names differ only in case are an error")
+r, _ = provided("prov_tris", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(triangles=bundle.MAX_MODEL_TRIANGLES + 1)))
+check(has_error(r, "over 50000"), "a model over the triangle budget is an error")
+r, _ = provided("prov_draco", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(required=["KHR_draco_mesh_compression"])))
+check(has_error(r, "can't read"), "a GLB needing an extension the headset can't read is an error")
+r, _ = provided("prov_ext", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(external_image=True)))
+check(has_error(r, "outside the GLB"), "a GLB pointing to a file outside itself is an error")
+r, _ = provided("prov_bigimg", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(image=jpeg(4096, 4096))))
+check(has_error(r, "over 2048 px"), "an image inside a GLB over 2048 px is an error")
+r, _ = provided("prov_notglb", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(b"x" * 40))
+check(has_error(r, "not a GLB"), "a .glb that isn't one is an error")
+r, _ = provided("prov_gltf", edit=lambda f: (f / "Models" / "extra.gltf").write_text("{}"))
+check(has_error(r, "holds only .glb"), "only .glb files in Models/")
+r, _ = provided("prov_sub", edit=lambda f: (f / "Models" / "parts").mkdir())
+check(has_error(r, "must be flat"), "Models/ must be flat")
+r, _ = provided("prov_png", edit=lambda f: (f / "Textures" / "valveSkin.jpg").write_bytes(PNG_1x1))
+check(has_error(r, "is not a JPEG"), "a texture that isn't a JPEG is an error")
+r, _ = provided("prov_bigtex", edit=lambda f: (f / "Textures" / "valveSkin.jpg").write_bytes(
+    jpeg(4096, 2048)))
+check(has_error(r, "over 2048 px"), "a texture over 2048 px is an error")
+r, _ = provided("prov_JPG", edit=lambda f: (f / "Textures" / "valveSkin.jpg").rename(
+    f / "Textures" / "valveSkin.JPG"))
+check(has_error(r, "holds only .jpg") and any("valveSkin" in m for m in r.missing),
+      "a texture with an uppercase extension is an error, and counts as missing")
+r, _ = provided("prov_credits", edit=lambda f: (f / "CREDITS.txt").write_bytes(b"\xff\xfe\x00bad"))
+check(has_error(r, "not UTF-8"), "CREDITS.txt must be UTF-8 text")
+r, _ = provided("prov_unused", edit=lambda f: (
+    (f / "Models" / "spare.glb").write_bytes(glb()), (f / "Textures" / "spare.jpg").write_bytes(jpeg())))
+check(r.ok and any("Models/spare.glb is not used" in w for w in r.warnings)
+      and any("Textures/spare.jpg is not used" in w for w in r.warnings),
+      "model and texture files no object uses are warnings")
+r, _ = provided("prov_notint", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(materials=("muscle", "vessels"))))
+check(r.ok and any("no 'tint' material" in w for w in r.warnings),
+      "a color on a model with no 'tint' material is a warning (the color would change nothing)")
+
+
+def many_hearts(d):
+    objs = d["modules"][0]["objects"]
+    for k in range(7):
+        objs.append(dict(objs[0], name=f"heartCopy{k}"))
+
+
+r, _ = provided("prov_module", lab_edit=many_hearts, edit=lambda f: (
+    f / "Models" / "heartPrefab.glb").write_bytes(glb(triangles=45_000)))
+check(r.ok and any("module 1 shows 360000 triangles" in w for w in r.warnings),
+      "a module over its triangle budget (every object counted) is a warning")
+r, _ = provided("prov_unit", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    color=[0.2, 0.4, 1, 1]))
+check(r.ok and any("on a 0-1 scale" in w for w in r.warnings),
+      "a 0-1 color is a warning")
+d = {"a": {"color": [0.2, 0.4, 1.0, 1]}, "b": [{"childColor": [0, 0, 1, 1]}],
+     "c": {"color": [255, 0, 0, 255]}, "e": {"color": [0, 0, 0, 0]}}
+check(bundle.normalize_colors(d) == 3 and d["a"]["color"] == [51, 102, 255, 255]
+      and d["b"][0]["childColor"] == [0, 0, 255, 255] and d["c"]["color"] == [255, 0, 0, 255],
+      "normalize_colors scales 0-1 colors to 0-255 and leaves 0-255 ones alone")
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    z = Path(provided("prov_cli", files=False)[0].path)
+    code_plain = bundle.main(["validate", str(z)])
+    code_complete = bundle.main(["validate", "--complete", str(z)])
+check(code_plain == 0 and code_complete == 1 and "missing: prefab 'heartPrefab'" in out.getvalue(),
+      "CLI: missing assets print and exit 0; --complete exits 1")
 
 # ── CLI ───────────────────────────────────────────────────────────────
 
@@ -779,6 +999,13 @@ if HAVE_NARRATION:
           and "audioClip" not in b["modules"][2]["clips"][1]
           and edge["modules"][2]["clips"][1]["audioClip"] is not None,
           "renames and drops apply to the bundled copy only")
+    unit_lab = json.loads(json.dumps(edge))
+    unit_lab["modules"][0]["objects"] = [{"name": "a", "color": [0.2, 0.4, 1, 1]},
+                                         {"name": "b", "color": [10, 20, 30, 255]}]
+    converted = bundled_lab(unit_lab, plans)["modules"][0]["objects"]
+    check(converted[0]["color"] == [51, 102, 255, 255] and converted[1]["color"] == [10, 20, 30, 255]
+          and unit_lab["modules"][0]["objects"][0]["color"] == [0.2, 0.4, 1, 1],
+          "0-1 colors become 0-255 in the bundled copy only")
 
     fake = FakeTTS()
     edge_run = TMP / "runs" / "edge"

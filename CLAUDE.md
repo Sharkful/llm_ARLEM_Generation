@@ -98,7 +98,7 @@ python "Code/Narration/spoken_rules.py" terms "Artifacts/Data/Benchmark/Outputs"
 python "Code/Narration/narrate_lab.py" "<lab>_output.json" --provider gemini --spoken-form llm --text-only   # spoken text only, no audio; --resume narrates it
 python "Code/Narration/compare_runs.py" "Artifacts/Data/Narration/<run group>"   # modes side by side: cost, time, changed clips
 python "Code/Narration/narrate_lab.py" --resume "Artifacts/Data/Narration/testing/<run name>"
-python "Code/Narration/bundle.py" validate "<Name>Lab.zip"
+python "Code/Narration/bundle.py" validate "<Name>Lab.zip"   # --complete: every model/texture the lab names must be in it
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
@@ -136,6 +136,7 @@ python "Code/Provisioning/library.py" seed       # build/update from seed_assets
 python "Code/Provisioning/library.py" validate   # every entry and file; exit 1 on errors
 python "Code/Provisioning/library.py" info       # library_id / revision / content_hash: record these when comparing machines
 python "Code/Provisioning/library.py" find 2k_jupiter
+python "Code/Provisioning/headset_test_bundle.py"   # test bundle for the headset importer (HEADSET_TEST.md); --placeholder
 python "Code/Provisioning/smoke_test.py"         # offline check, no network (mock download server, throwaway library)
 ```
 
@@ -349,6 +350,29 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   Names come from `labId` (`bundle_names()`; `--bundle-name` overrides). It also builds
   reproducible zips (`zip_bundle()`) and validates zips or folders
   (`validate_bundle()`, `bundle.py validate`).
+- **`Code/HEADSET_CONTRACT.md`** (#105): what the zip carries for the headset, shared with
+  provisioning. `Models/<prefab>.glb` (glTF 2.0, self-contained, no Draco/meshopt/KTX2,
+  +Y up, centered, largest side 1, at most 50,000 triangles, 300,000 per module), primitive
+  names (`cubePrimitive` etc., exact case; no file), `Textures/<texture>.jpg` (every texture,
+  JPEG, at most 2048 px), `CREDITS.txt`, colors 0-255 (`normalize_colors()`; 24 wave-2 labs
+  write 0-1), and the lab's `color` painting only materials named `tint`. `validate` checks
+  it with stdlib header parsing (`inspect_glb()`, `image_size()`); models and textures the
+  lab names but the bundle lacks go in `Report.missing`, errors only with `complete=True` /
+  `--complete`, so narration-only bundles still pass. It follows the headset importer
+  in Quest3_CyberAR#40 (twelve shape names in `bundle.PRIMITIVES`, each fitting a 1 m cube;
+  the headset also reads 0-1 colors; `pointerReceiver` maps to the XR Interaction Toolkit),
+  except the `tint` rule, which the headset takes from here (one commit on Quest3_CyberAR
+  branch `claude/vibrant-brown-lbjvh3`). Cited against that branch; **nothing seen on a
+  headset yet**. Also open: budgets measured on a device, what a click does, text size. For
+  #109 this means arrow, cone, dome, grid and panel are named as headset shapes, and
+  only the thin ring is still a provided model (the contract has the table).
+  `demoButtonPrefab` (the headset's nav button) is warned when a lab names it;
+  `labObject` (its empty container) counts as missing; a built-in not in the app's spelling
+  (`BUILTIN_SPELLING`) is warned. Narration's bundled copy gets `normalize_colors()`.
+- **`Code/Provisioning/headset_test_bundle.py`** + **`HEADSET_TEST.md`**: a hand-built bundle
+  (`FullTransmissionLab.zip`, the only folder the headset's test scene opens) with every
+  shape the headset builds, two provided models (one with a `tint` material), a texture and mid-range
+  colors, and what each should look like on the headset. Needs `2k_moon` in the library.
 - **`narrate_lab.py`** (#93): the CLI. It plans clip names (generated from `clipName`,
   prefixed `m{module:02d}_` only when it repeats; sanitized, deduplicated, shared,
   dropped; compared ignoring case; applied to the bundled copy only), synthesizes one

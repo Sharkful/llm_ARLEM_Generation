@@ -163,10 +163,16 @@ one top-level folder with the zip's own name:
 <Name>Lab.zip
   <Name>Lab/
     Audios/<audioClip>.wav     one per narrated clip; flat, .wav only
-    Textures/                  present, empty for now
+    Models/<prefab>.glb        provided models (provisioning); optional
+    Textures/<texture>.jpg     textures (provisioning); empty in a narration-only bundle
     Videos/                    present, empty for now
+    CREDITS.txt                credits for CC-BY assets (provisioning); optional
     <Lab_Name>.json            the lab, json_lab v2.0 format
 ```
+
+Models, textures, primitives, colors and credits follow the headset contract,
+`Code/HEADSET_CONTRACT.md` (#105), which both narration and provisioning write to.
+This section covers the names, the audio and the zip itself.
 
 - **Names come from `labId`.** Split on any non-alphanumeric run, drop
   standalone "lab" words so names never end in `LabLab`, and capitalize each
@@ -182,11 +188,11 @@ one top-level folder with the zip's own name:
   as written, never trimmed, and the extension is a lowercase `.wav`, because
   the headset's filesystem is case-sensitive. Format: **WAV, 24 kHz, 16-bit
   PCM, mono**.
-- **The lab JSON ships in our v2.0 format as is,** with the clip renames and
-  drops above applied. The headset currently reads the older Transmission
-  format, so it needs a matching update to read v2.0; that work is outside this
-  repo. `prototype_json_patcher.revert_lab()` converts v2.0 to Transmission if
-  that is ever needed.
+- **The lab JSON ships in our v2.0 format,** which the headset reads as it is
+  (`Code/HEADSET_CONTRACT.md`). Two things differ from the source lab in the
+  bundled copy: the clip renames and drops above, and colors written on a 0-1
+  scale, which are converted to the contract's 0-255
+  (`bundle.normalize_colors()`). The source lab file is never edited.
 - **Zips are reproducible:** entries are sorted with a fixed timestamp, so the
   same contents give the same bytes. Every folder has its own entry, so empty
   `Textures/` and `Videos/` survive unpacking. The zip is readable by everyone
@@ -208,6 +214,7 @@ one top-level folder with the zip's own name:
   - a top-level folder that doesn't match the zip name, or more than one
     top-level entry (e.g. `__MACOSX/`)
   - a missing `Audios/`, `Textures/` or `Videos/`, or anything else at the top
+    (`Models/` and `CREDITS.txt` are allowed)
   - not exactly one lab JSON (the extension must be a lowercase `.json`), a
     JSON that isn't a valid json_lab `Lab`, or modules, clips or `audioClip`
     values of the wrong type
@@ -218,7 +225,9 @@ one top-level folder with the zip's own name:
 
   It returns warnings for audio files no clip uses, and for sound effects
   (`audioClipSuccess`) with no file. `validate` exits 1 if there are any
-  errors. `Code/Narration/smoke_test.py` checks all of this offline,
+  errors. The model, texture, credits and color checks, and the **missing**
+  list (models and textures the lab names that the bundle doesn't carry; errors
+  only with `--complete`), are in `Code/HEADSET_CONTRACT.md`. `Code/Narration/smoke_test.py` checks all of this offline,
   including all 104 wave-2 labs.
 
 ### `narration_manifest.json`
