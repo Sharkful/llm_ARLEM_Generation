@@ -6,11 +6,13 @@ the same zip; the headset importer (Quest3_CyberAR#39) reads it.
 `Code/Narration/bundle.py validate` checks every rule here that can be checked from
 the files; the rules it can't check are marked *(headset)*.
 
-**Status:** agreed 2026-12-15, after checking every assumption against the headset
-code (Quest3_CyberAR `master` at `e3cb828`; "Checked against the headset" below
-cites it). The importer is built to this file (Quest3_CyberAR#39). The one open
-item is the budgets, which need measuring on a device. This file and `bundle.py`
-change together.
+**Status: not settled.** Every assumption was checked on 2026-12-15 against the
+headset's `master` (`e3cb828`; "Checked against the headset" below cites it). But an
+importer already exists as a draft pull request, Quest3_CyberAR#40 (2026-11-16,
+compiled, not yet run on a headset), and it was not read when this file was written.
+It differs from this file in the places listed under "Differences from the importer
+in Quest3_CyberAR#40". Until the owner picks a side for each, treat those rules as
+open. This file and `bundle.py` change together.
 
 ## Layout
 
@@ -220,6 +222,25 @@ One more thing a bundle for testing needs: the test scene (the only scene built)
 doesn't download. It opens `lab_resources/FullTransmissionLab/`
 (`Scripts/Core/LabManager.cs:203-209`), so a bundle staged for it is named
 `FullTransmissionLab` (`--bundle-name`).
+
+## Differences from the importer in Quest3_CyberAR#40
+
+From that pull request's `reference/lab-format/object-sources.md`. Each row needs one
+side to change.
+
+| Rule | This file | Quest3_CyberAR#40 |
+|---|---|---|
+| The lab's `color` on a provided model | paints only materials named `tint` | paints every material with no base texture (so a molecule's element colors are painted over) |
+| `cylinderPrimitive` at scale 1 | 0.5 m across, 1 m tall | 1 m across, 1 m tall |
+| Shape names | six; other shapes ship as models | twelve: also `arrowPrimitive`, `conePrimitive`, `torusPrimitive`, `domePrimitive`, `gridPrimitive`, `panelPrimitive` |
+| 0-1 colors | the headset never guesses; the bundle converts | read as 0-1 when no channel is above 1 (a bundle that carries 0-255 works either way) |
+| `Models/` file name | matched exactly | matched ignoring case (a bundle that writes exact names works either way) |
+| `pointerReceiver` | no such component; nothing is clickable | mapped to the XR Interaction Toolkit (click, or grab when `draggable`), host only |
+| Size check on a model | re-centered and re-scaled when off | logged when off, shown as is |
+
+The rest agrees: the lookup order, the placeholder, the one generic networked
+container, the budgets (logged, not refused), GLB with embedded images, and
+`Textures/` by name.
 
 ## Still open
 

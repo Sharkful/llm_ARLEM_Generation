@@ -359,8 +359,9 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   it with stdlib header parsing (`inspect_glb()`, `image_size()`); models and textures the
   lab names but the bundle lacks go in `Report.missing`, errors only with `complete=True` /
   `--complete`, so narration-only bundles still pass. Every assumption was checked against
-  the headset code (cited in the contract; the headset reads v2.0 and 0-255 colors, and never
-  guesses a 0-1 color). Still open: budgets measured on a device, a replacement for
+  the headset's `master` (cited in the contract), but **not settled**: the importer in
+  Quest3_CyberAR#40 differs on the tint rule, the cylinder's size, the shape names and more
+  (the contract lists each). Also open: budgets measured on a device, a replacement for
   `PointerReceiver`, and text size. `demoButtonPrefab` (the headset's nav button) is in
   `HEADSET_ONLY_PREFABS`: in the app, warned when a lab names it.
 - **`Code/Provisioning/headset_test_bundle.py`** + **`HEADSET_TEST.md`**: a hand-built bundle
