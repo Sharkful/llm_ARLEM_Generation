@@ -358,15 +358,18 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   write 0-1), and the lab's `color` painting only materials named `tint`. `validate` checks
   it with stdlib header parsing (`inspect_glb()`, `image_size()`); models and textures the
   lab names but the bundle lacks go in `Report.missing`, errors only with `complete=True` /
-  `--complete`, so narration-only bundles still pass. Every assumption was checked against
-  the headset's `master` (cited in the contract), but **not settled**: the importer in
-  Quest3_CyberAR#40 differs on the tint rule, the cylinder's size, the shape names and more
-  (the contract lists each). Also open: budgets measured on a device, a replacement for
-  `PointerReceiver`, and text size. `demoButtonPrefab` (the headset's nav button) is in
-  `HEADSET_ONLY_PREFABS`: in the app, warned when a lab names it.
+  `--complete`, so narration-only bundles still pass. It follows the headset importer
+  in Quest3_CyberAR#40 (twelve shape names in `bundle.PRIMITIVES`, each fitting a 1 m cube;
+  the headset also reads 0-1 colors; `pointerReceiver` maps to the XR Interaction Toolkit),
+  except the `tint` rule, which the headset takes from here (one commit on Quest3_CyberAR
+  branch `claude/vibrant-brown-lbjvh3`). Cited against that branch; **nothing seen on a
+  headset yet**. Also open: budgets measured on a device, what a click does, text size, and
+  provisioning still planning six of those shapes as models (#109).
+  `demoButtonPrefab` and `labObject` (the headset's own) are in `HEADSET_ONLY_PREFABS`: in
+  the app, warned when a lab names them.
 - **`Code/Provisioning/headset_test_bundle.py`** + **`HEADSET_TEST.md`**: a hand-built bundle
   (`FullTransmissionLab.zip`, the only folder the headset's test scene opens) with every
-  primitive, two provided models (one with a `tint` material), a texture and mid-range
+  shape the headset builds, two provided models (one with a `tint` material), a texture and mid-range
   colors, and what each should look like on the headset. Needs `2k_moon` in the library.
 - **`narrate_lab.py`** (#93): the CLI. It plans clip names (generated from `clipName`,
   prefixed `m{module:02d}_` only when it repeats; sanitized, deduplicated, shared,

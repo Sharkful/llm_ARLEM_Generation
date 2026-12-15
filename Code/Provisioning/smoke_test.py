@@ -3317,7 +3317,10 @@ def part10(tmp: Path) -> None:
     objects = lab["modules"][0]["objects"]
     prefabs = {o["prefab"] for o in objects}
     check(set(headset_bundle.PRIMITIVES) <= prefabs,
-          "the test lab is valid json_lab and uses every primitive name")
+          "the test lab is valid json_lab and uses every shape name the headset builds")
+    check(len(headset_bundle.PRIMITIVES) == 12
+          and {"arrowPrimitive", "torusPrimitive", "panelPrimitive"} <= set(headset_bundle.PRIMITIVES),
+          "the validator knows the headset's twelve shapes")
     colors = [o["color"] for o in objects if o.get("color")]
     check(any(any(0 < v < 255 for v in c[:3]) for c in colors)
           and not any(headset_bundle.unit_range_color(c) for c in colors),

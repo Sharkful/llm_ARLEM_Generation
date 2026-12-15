@@ -2,7 +2,7 @@
 A small hand-built lab bundle for checking the headset importer (#105,
 Quest3_CyberAR#39; the contract is Code/HEADSET_CONTRACT.md).
 
-One module with every primitive, a built-in sphere to compare sizes with, two
+One module with every shape the headset builds, a built-in sphere to compare sizes with, two
 provided models (one that keeps its own colors, one with a ``tint`` material), a
 texture, mid-range colors, and three clips that change things. The bundle passes
 ``bundle.py validate --complete``. HEADSET_TEST.md, next to this file, says what
@@ -101,7 +101,7 @@ def _labelled(obj, label, below=False, child=True):
 
 def build_lab(placeholder: bool = False) -> dict:
     """The test lab as json_lab input (validated by the caller)."""
-    row1, row2, size = 0.0, -0.45, 0.2
+    row1, row2, row3, size = 0.0, -0.45, -0.95, 0.2
 
     def shape(prefab, name, x, y, scale=size, **more):
         return {"prefab": prefab, "name": name, "position": [x, y, 1.5],
@@ -127,6 +127,23 @@ def build_lab(placeholder: bool = False) -> dict:
                    "arrow A", below=True),
         *_labelled(shape(ARROW_MODEL, "arrowB", 0.45, row2, scale=0.3, color=TEAL),
                    "arrow B", below=True),
+    ]
+    # Third row: the shapes Unity has no primitive for. The arrow is built pointing
+    # +Z (away from the viewer) and the torus and grid lie flat, so each is turned
+    # to be seen from the front; a turned object's label is not its child.
+    objects += [
+        *_labelled(shape("arrowPrimitive", "shapeArrow", -0.75, row3, color=BRICK,
+                         eulerAngles=[-90, 0, 0]), "arrow shape", below=True, child=False),
+        *_labelled(shape("conePrimitive", "cone", -0.45, row3, color=SEA_GREEN),
+                   "cone", below=True),
+        *_labelled(shape("torusPrimitive", "torus", -0.15, row3, color=ORANGE,
+                         eulerAngles=[-60, 0, 0]), "torus", below=True, child=False),
+        *_labelled(shape("domePrimitive", "dome", 0.15, row3, color=CORNFLOWER),
+                   "dome", below=True),
+        *_labelled(shape("gridPrimitive", "grid", 0.45, row3, color=WHITE,
+                         eulerAngles=[-60, 0, 0]), "grid", below=True, child=False),
+        *_labelled(shape("panelPrimitive", "panel", 0.75, row3, color=TEAL),
+                   "panel", below=True),
     ]
     if placeholder:
         objects += _labelled(shape(MISSING_MODEL, "missing", 0.75, row2, color=ORANGE),

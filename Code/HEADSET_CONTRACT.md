@@ -6,13 +6,13 @@ the same zip; the headset importer (Quest3_CyberAR#39) reads it.
 `Code/Narration/bundle.py validate` checks every rule here that can be checked from
 the files; the rules it can't check are marked *(headset)*.
 
-**Status: not settled.** Every assumption was checked on 2026-12-15 against the
-headset's `master` (`e3cb828`; "Checked against the headset" below cites it). But an
-importer already exists as a draft pull request, Quest3_CyberAR#40 (2026-11-16,
-compiled, not yet run on a headset), and it was not read when this file was written.
-It differs from this file in the places listed under "Differences from the importer
-in Quest3_CyberAR#40". Until the owner picks a side for each, treat those rules as
-open. This file and `bundle.py` change together.
+**Status: settled on paper, not yet seen on a headset** (2026-12-15). The importer
+is Quest3_CyberAR#40 (compiled; not yet run on a device). This file follows its rules
+(`reference/lab-format/object-sources.md` there), with one change the headset takes
+from here: the lab's `color` on a provided model paints only materials named `tint`.
+That change is one commit on top of Quest3_CyberAR#40, on the headset branch
+`claude/vibrant-brown-lbjvh3`, and is not compiled yet. "Checked against the headset"
+below cites that branch. This file and `bundle.py` change together.
 
 ## Layout
 
@@ -40,37 +40,48 @@ open. This file and `bundle.py` change together.
 A `SceneObject.prefab` value is looked up in this order *(headset)*:
 
 1. **`Models/<prefab>.glb`** in the bundle: a provided model (rules below).
-2. **A primitive name**: the headset makes Unity's built-in shape itself; no file
-   is shipped. A bundle writes the name exactly as below (`validate` insists); the
-   headset matches it ignoring case, as it does built-in prefabs.
+2. **A built-in shape**: the headset builds it itself; no file is shipped. A bundle
+   writes the name exactly as below (`validate` insists); the headset matches it
+   ignoring case.
 
-   | Name | Unity primitive | Size at scale 1 |
-   |---|---|---|
-   | `spherePrimitive` | Sphere | 1 m across |
-   | `cubePrimitive` | Cube | 1 m cube |
-   | `planePrimitive` | Plane (rescaled from Unity's 10 m) | 1 m x 1 m, facing +Y |
-   | `quadPrimitive` | Quad | 1 m x 1 m, facing -Z |
-   | `capsulePrimitive` | Capsule | 0.5 m across, 1 m tall |
-   | `cylinderPrimitive` | Cylinder | 0.5 m across, 1 m tall |
+   | Name | Shape at scale 1 |
+   |---|---|
+   | `spherePrimitive` | sphere, 1 m across; an equirectangular map wraps like a planet |
+   | `cubePrimitive` | 1 m cube |
+   | `planePrimitive` | flat square, 1 m x 1 m, facing +Y, one-sided |
+   | `quadPrimitive` | flat square, 1 m x 1 m, facing -Z, one-sided |
+   | `cylinderPrimitive` | 1 m across, 1 m tall |
+   | `capsulePrimitive` | 0.5 m across, 1 m tall |
+   | `arrowPrimitive` | points +Z, 1 m long; shaft 0.08 m, head 0.2 m across |
+   | `conePrimitive` | base 1 m across, 1 m tall, apex +Y |
+   | `torusPrimitive` | ring around Y, 1 m across, tube 0.2 m thick |
+   | `domePrimitive` | half sphere, 1 m across, 0.5 m tall, flat base down |
+   | `gridPrimitive` | 10 x 10 grid of lines, 1 m x 1 m, flat, seen from both sides |
+   | `panelPrimitive` | rounded board, 1 m x 1 m, 2 cm thick, front facing -Z |
 
-   The rule is the same as for provided models: the largest dimension is 1 m at
-   scale 1. Each keeps Unity's own collider (box, sphere, capsule; mesh for the
-   plane and quad), and takes `color` and `texture` like a built-in sphere.
+   Every shape fits a 1 m cube at scale 1, centered, the same rule as provided
+   models. Each has a collider and one material, which takes `color` and `texture`.
 3. **A built-in prefab** from `Resources/Prefabs/<prefab>` (networked:
-   `Resources/Networked/Prefabs/<prefab>Networked`), compared ignoring case as
-   Unity's `Resources.Load` does: `SunPrefab`, `moveableSphere`, `clickableSphere`,
+   `Resources/Networked/Prefabs/<prefab>Networked`). `validate` compares these
+   ignoring case; the headset's documentation says it matches them exactly, so a
+   bundle should write the app's own spelling: `SunPrefab`, `moveableSphere`, `clickableSphere`,
    `tinySphere`, `textPrefab`, `robotIdle` (and `demoPrefab`, the module's own
    object). The app also has `demoButtonPrefab`, its own nav button, which it adds
    to every module itself; a lab shouldn't name it (`validate` warns).
-4. Otherwise a **placeholder**: a neutral gray `cubePrimitive` with the object's
-   position, scale, components and children, and a log line naming the prefab. The
-   object is never skipped, so clip changes and components that refer to it still
-   work. A `Models/` file that fails to load gets the placeholder too. The
-   placeholder ignores the lab's `color` and `texture`, so it always looks like one.
+4. Otherwise a **placeholder**: a gray 1 m cube with the object's position, scale,
+   components and children, and an error in the log naming the prefab. The object
+   is never skipped, so clip changes and components that refer to it still work. A
+   `Models/` file that fails to load falls through to steps 2-4. The placeholder
+   takes the lab's `color` like a shape does, so a colored one is not gray.
 
-The extra shapes Unity lacks (arrow, ring or torus, cone, dome, grid, rounded
-panel; #109) ship as provided models in `Models/` like any other, until the app
-builds them in (Quest3_CyberAR#39) and this table gains their names.
+A model in `Models/` wins over a shape of the same name, and a shape over a built-in
+prefab. The headset matches a `Models/` file's name ignoring case; a bundle still
+writes it exactly.
+
+**Not followed up here:** provisioning still knows only the first six shapes
+(`routing.HEADSET_PRIMITIVES`, `reuse.SHAPES`) and plans to ship the other six as
+models (#109). Now that the headset builds them, that plan can shrink; it is #109's
+decision, not made in this file.
 
 `validate` lists a `prefab` that is none of 1–3 as **missing** (as it does a
 primitive name in the wrong case), and a model file no object uses as a warning.
@@ -88,7 +99,9 @@ primitive name in the wrong case), and a model file no object uses as a warning.
   therefore means the same on a provided model as on a primitive and on the
   built-in spheres, which use Unity's sphere mesh: 1 m across at scale 1. (Their
   prefabs carry other scales, 0.05 to 5, but a lab's `scale` replaces those.) The
-  headset re-centers and re-scales a model that doesn't follow this and logs it.
+  headset **does not correct** a model that breaks this: it logs one whose largest
+  side is more than 0.1 m away from 1 m, or whose center is more than 0.1 m from
+  its pivot, and shows it as it is. Provisioning is what makes a model fit.
 - **Budgets (Quest 3):** at most **50,000 triangles** per model (an error) and
   **300,000** across the provided models in one module, every object counted (a
   warning: the headset shows one module at a time). Images inside a GLB at most
@@ -104,29 +117,35 @@ chambers), so the lab's `color` paints **only materials named `tint`**; every
 other material keeps its own color. A model meant to take the lab's color (the
 #109 shapes) is built with one material named `tint`. A model with no `tint`
 material ignores `color`, and `validate` warns when an object sets one on it.
-Primitives and built-in prefabs are colored as today (their one root material)
-*(headset)*. A lab's `texture` on a provided model is ignored the same way unless
-it has a `tint` material, which then takes the texture too.
+Shapes, the placeholder and built-in prefabs have one material, which always takes
+the color *(headset)*. A lab's `texture` on a provided model is ignored the same way
+unless it has a `tint` material, which then takes the texture too. The headset
+compares the material's name ignoring case; a builder writes `tint`.
 
-### Colliders *(headset; decided 2026-11-10)*
+Quest3_CyberAR#40 as first written painted every material without a base texture
+instead. That paints over a molecule's element colors (the molecule, DNA and crystal
+builders use no textures), so the headset takes this rule from here.
 
-A behaviour that needs a collider (e.g. `pointerReceiver`) adds one when it is
-added. A primitive uses its own; a provided model gets a sphere scaled to
-roughly the model's size.
+### Colliders and clicking *(headset)*
 
-**Nothing is clickable yet.** The app has no `PointerReceiver` component (it came
-from a library the app no longer uses), so a lab asking for one gets a log line
-and an object that doesn't respond. Until it is replaced, the collider rule has
-nothing to act on; the importer exposes the helper the replacement will call.
+Shapes carry their own collider and built-in prefabs keep theirs. A provided model
+has none until a behaviour needs one, and then gets a sphere sized to its bounds.
+
+`pointerReceiver` maps onto the XR Interaction Toolkit: with no payload or
+`draggable: false` the object can be hovered and selected; with `draggable: true`
+it can be grabbed and moved (no throwing). It runs on the host only, like the
+motion components. It makes an object *receive* a click; what a click *does* is
+not defined yet.
 
 ### Networked objects *(headset)*
 
 A primitive or provided model can't have its own `…Networked` prefab. They all
-spawn through one generic networked container
-(`Resources/Networked/Prefabs/labObjectNetworked`), and each headset fills its
+spawn through one generic container (`Resources/Prefabs/labObject`, networked
+`Resources/Networked/Prefabs/labObjectNetworked`), and each headset fills its
 copy with the same visual, built locally from the same `prefab` value. So **every
 headset in a session needs the same bundle**: a headset without the model file
-shows the placeholder.
+shows the placeholder. `labObject` is the headset's own name; `validate` warns
+when a lab names it, as it does for `demoButtonPrefab`.
 
 ## Textures (`Textures/<texture>.jpg`)
 
@@ -149,11 +168,12 @@ headset rounds each value to a whole number, clamps it to 0–255 and divides by
 `jw-expermiments` passed the values straight into Unity's 0–1 `Color`, which
 turned every channel from 1 to 254 into full intensity; the current app doesn't.)
 
-**The headset never guesses a 0–1 color.** Some labs write 0–1 instead (530 colors
-in 24 of the 92 wave-2 labs with colors); the headset reads `[1, 0.5, 0, 1]` as
-nearly black. So the bundle must carry 0–255: `validate` warns about a color with
-all four values at most 1, and the bundled copy is converted with
-`bundle.normalize_colors()`.
+**The bundle carries 0–255; the headset also reads 0–1.** Some labs write 0–1
+instead (530 colors in 24 of the 92 wave-2 labs with colors). The headset reads a
+color as 0–1 when none of its values is above 1, and as 0–255 otherwise. That guess
+is wrong for a 0–255 color that is nearly black (`[1, 1, 1, 1]` shows as white), so
+the bundle doesn't rely on it: `validate` warns about a color with all four values
+at most 1, and the bundled copy is converted with `bundle.normalize_colors()`.
 
 ## Credits (`CREDITS.txt`)
 
@@ -179,15 +199,15 @@ On top of the narration checks (NARRATION.md):
   itself, is over 50,000 triangles, or has an image that isn't PNG/JPEG or is over
   2048 px; a texture that isn't a JPEG or is over 2048 px; a `CREDITS.txt` that
   isn't UTF-8.
-- **Missing** (`Report.missing`): a `prefab` that is no built-in or primitive with no
-  `Models/<prefab>.glb`, a primitive name in the wrong case, and a `texture` with no
+- **Missing** (`Report.missing`): a `prefab` that is no built-in or shape with no
+  `Models/<prefab>.glb`, a shape name in the wrong case, and a `texture` with no
   `Textures/<texture>.jpg` (with a hint when a file differs only in case). The
   headset shows a placeholder, so these are errors only with `--complete`
   (`validate_bundle(..., complete=True)`), the check provisioning (#113) runs on its
   finished bundle. Narration bundles of labs no one has provisioned yet still pass.
 - **Warnings:** model or texture files no object uses; a module over 300,000
   triangles of provided models; a `color` on a model with no `tint` material; 0–1
-  colors; a lab that names `demoButtonPrefab`.
+  colors; a lab that names `demoButtonPrefab` or `labObject`.
 
 ```
 python "Code/Narration/bundle.py" validate <Name>Lab.zip
@@ -200,53 +220,40 @@ or fetches a model (PROVISIONING.md).
 
 ## Checked against the headset
 
-Quest3_CyberAR `master` at `e3cb828`; paths are under
-`Unity_Project/Quest3_CyberAR(MR)/Assets/`.
+Quest3_CyberAR branch `claude/vibrant-brown-lbjvh3` at `cb042b2` (Quest3_CyberAR#40
+plus the `tint` commit); paths are under `Unity_Project/Quest3_CyberAR(MR)/`.
+Read from the code; none of it has been seen running on a headset.
 
 | What | Where | Result |
 |---|---|---|
-| Reads json_lab v2.0, and only that | `Scripts/Lab/Format/LabParser.cs:21,44` | Agrees. No conversion is needed; unknown keys (`narration`, `changeMeaning`) are ignored |
-| Colors are 0–255 and divided by 255; no 0–1 guess | `Scripts/Lab/Format/ColorJsonConverter.cs:51-75,101-104`, `ObjectProps.cs:46`, `Scripts/Lab/Bridge/Bridge.cs:538` | Agrees |
-| Built-in sphere is 1 m across at scale 1 | `Resources/Prefabs/clickableSphere.prefab:44,109` (Unity's sphere mesh, collider radius 0.5); `Bridge.cs:453` (the lab's `scale` replaces the prefab's) | Agrees |
-| Built-in prefabs | `Resources/Prefabs/`, `Resources/Networked/Prefabs/` | The contract's list, plus `demoButtonPrefab` (the nav button). `demoPrefab` has no networked twin: it is a module prefab |
-| `Resources.Load` ignores case | Unity's documentation says so; the code doesn't settle it | Not checked on a device. A bundle should still write names in the app's case |
-| Textures load from the zip by name without extension | `Scripts/Media/MediaCatalogue.cs:84,367-370,543-565`, `Bridge.cs:525` | Agrees |
+| Reads json_lab v2.0, and only that | `Assets/Scripts/Lab/Format/LabParser.cs:21,44` | Agrees. Unknown keys (`narration`, `changeMeaning`) are ignored |
+| Lookup order: model, shape, built-in prefab, placeholder | `Assets/Scripts/Lab/Bridge/Bridge.cs:477` (`resolveSource`) | Agrees |
+| The twelve shapes and their sizes | `Assets/Scripts/Lab/Bridge/LabShapes.cs:103-137` | Agrees; `bundle.PRIMITIVES` holds the same names |
+| Colors: 0–255, or 0–1 when no value is above 1 | `Assets/Scripts/Lab/Format/ColorJsonConverter.cs:86-110` | Agrees; the bundle always writes 0–255 |
+| `color` on a model paints only `tint` materials | `Bridge.cs:114,829` (`TintMaterialName`, `isTintMaterial`) | Agrees; **not compiled yet** |
+| Built-in sphere is 1 m across at scale 1 | `reference/lab-format/object-sources.md`, "The palette spheres, measured" | Agrees |
+| Built-in prefabs | `Assets/Resources/Prefabs/`, `Assets/Resources/Networked/Prefabs/` | The contract's list, plus `demoButtonPrefab` and `labObject` (the headset's own) |
+| Models load from `Models/*.glb`, names ignoring case | `Assets/Scripts/Media/MediaCatalogue.cs:88,521`, `Assets/Scripts/Media/ModelLibrary.cs:47,90` | Agrees |
+| Model budgets and size check: logged, never refused | `ModelLibrary.cs:38,41,44` | Agrees: 50,000 triangles, 2048 px, 0.1 m tolerance. No per-module total on the headset |
+| Textures load from the zip by name without extension | `MediaCatalogue.cs` (`GetTexture`) | Agrees |
 | `balldimpled` | named only in the moon lab JSON; no such asset in the app | Comes from that lab's zip |
-| `Models/` and `CREDITS.txt` don't disturb the loader | `MediaCatalogue.cs:84,154` (only `Audios`, `Textures`, `Videos` and a root `.json` are read) | Agrees |
-| Networked spawn | `Bridge.cs:327-345` (one `<prefab>Networked` per prefab, skipped when absent) | The container, the placeholder and the primitives are new (Quest3_CyberAR#39) |
-| `pointerReceiver` | `Bridge.cs:728-743` | The component doesn't exist in the app |
-| glTF importer | `Packages/manifest.json` | None before #39; #39 adds glTFast (`com.unity.cloud.gltfast` 6.x) |
-| Budgets | nothing in the code, docs or issues | Not measured |
+| `CREDITS.txt` doesn't disturb the loader | `MediaCatalogue.cs:88` (four folders and a root `.json` are read) | Agrees |
+| Networked spawn through one container | `Bridge.cs:101,374-375` (`labObject`) | Agrees |
+| `pointerReceiver` | `Bridge.cs:1110-1142` | Agrees |
+| glTF importer | `Packages/manifest.json:3` | glTFast 6.8.0 |
+| Budgets measured on a device | nothing in the code, docs or issues | Not measured |
 
 One more thing a bundle for testing needs: the test scene (the only scene built)
 doesn't download. It opens `lab_resources/FullTransmissionLab/`
-(`Scripts/Core/LabManager.cs:203-209`), so a bundle staged for it is named
+(`Assets/Scripts/Core/LabManager.cs:203`), so a bundle staged for it is named
 `FullTransmissionLab` (`--bundle-name`).
-
-## Differences from the importer in Quest3_CyberAR#40
-
-From that pull request's `reference/lab-format/object-sources.md`. Each row needs one
-side to change.
-
-| Rule | This file | Quest3_CyberAR#40 |
-|---|---|---|
-| The lab's `color` on a provided model | paints only materials named `tint` | paints every material with no base texture (so a molecule's element colors are painted over) |
-| `cylinderPrimitive` at scale 1 | 0.5 m across, 1 m tall | 1 m across, 1 m tall |
-| Shape names | six; other shapes ship as models | twelve: also `arrowPrimitive`, `conePrimitive`, `torusPrimitive`, `domePrimitive`, `gridPrimitive`, `panelPrimitive` |
-| 0-1 colors | the headset never guesses; the bundle converts | read as 0-1 when no channel is above 1 (a bundle that carries 0-255 works either way) |
-| `Models/` file name | matched exactly | matched ignoring case (a bundle that writes exact names works either way) |
-| `pointerReceiver` | no such component; nothing is clickable | mapped to the XR Interaction Toolkit (click, or grab when `draggable`), host only |
-| Size check on a model | re-centered and re-scaled when off | logged when off, shown as is |
-
-The rest agrees: the lookup order, the placeholder, the one generic networked
-container, the budgets (logged, not refused), GLB with embedded images, and
-`Textures/` by name.
 
 ## Still open
 
-1. The budgets, measured on a Quest 3.
-2. A replacement for `PointerReceiver` on the headset (clicking and dragging).
-3. Text size. `json_lab.py` describes `fontSize` as "72pt font is 1 m tall" and allows
+1. Everything above, seen on a headset (`Code/Provisioning/HEADSET_TEST.md`).
+2. The budgets, measured on a Quest 3.
+3. What a click on an object does.
+4. Text size. `json_lab.py` describes `fontSize` as "72pt font is 1 m tall" and allows
    20-80, but the moon lab writes `fontSize` 1 at scale 0.6 for a heading read from
    2.5 m. Both can't be right; the test bundle's labels (`Code/Provisioning/HEADSET_TEST.md`)
    show which on the device.
