@@ -225,3 +225,10 @@ doesn't download. It opens `lab_resources/FullTransmissionLab/`
 
 1. The budgets, measured on a Quest 3.
 2. A replacement for `PointerReceiver` on the headset (clicking and dragging).
+3. Text size. `json_lab.py` describes `fontSize` as "72pt font is 1 m tall" and allows
+   20-80, but the moon lab writes `fontSize` 1 at scale 0.6 for a heading read from
+   2.5 m. Both can't be right; the test bundle's labels (`Code/Provisioning/HEADSET_TEST.md`)
+   show which on the device.
+
+`Code/Provisioning/headset_test_bundle.py` builds a bundle that exercises every rule
+above, and `HEADSET_TEST.md` beside it says what each object should look like.

@@ -136,6 +136,7 @@ python "Code/Provisioning/library.py" seed       # build/update from seed_assets
 python "Code/Provisioning/library.py" validate   # every entry and file; exit 1 on errors
 python "Code/Provisioning/library.py" info       # library_id / revision / content_hash: record these when comparing machines
 python "Code/Provisioning/library.py" find 2k_jupiter
+python "Code/Provisioning/headset_test_bundle.py"   # test bundle for the headset importer (HEADSET_TEST.md); --placeholder
 python "Code/Provisioning/smoke_test.py"         # offline check, no network (mock download server, throwaway library)
 ```
 
@@ -357,8 +358,15 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   write 0-1), and the lab's `color` painting only materials named `tint`. `validate` checks
   it with stdlib header parsing (`inspect_glb()`, `image_size()`); models and textures the
   lab names but the bundle lacks go in `Report.missing`, errors only with `complete=True` /
-  `--complete`, so narration-only bundles still pass. Items marked "to confirm" wait on the
-  headset importer (Quest3_CyberAR#39).
+  `--complete`, so narration-only bundles still pass. Every assumption was checked against
+  the headset code (cited in the contract; the headset reads v2.0 and 0-255 colors, and never
+  guesses a 0-1 color). Still open: budgets measured on a device, a replacement for
+  `PointerReceiver`, and text size. `demoButtonPrefab` (the headset's nav button) is in
+  `HEADSET_ONLY_PREFABS`: in the app, warned when a lab names it.
+- **`Code/Provisioning/headset_test_bundle.py`** + **`HEADSET_TEST.md`**: a hand-built bundle
+  (`FullTransmissionLab.zip`, the only folder the headset's test scene opens) with every
+  primitive, two provided models (one with a `tint` material), a texture and mid-range
+  colors, and what each should look like on the headset. Needs `2k_moon` in the library.
 - **`narrate_lab.py`** (#93): the CLI. It plans clip names (generated from `clipName`,
   prefixed `m{module:02d}_` only when it repeats; sanitized, deduplicated, shared,
   dropped; compared ignoring case; applied to the bundled copy only), synthesizes one

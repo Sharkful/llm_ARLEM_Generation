@@ -3304,6 +3304,55 @@ def part9(tmp: Path) -> None:
         structures._CACHE.clear()
 
 
+# ── Part 10 ───────────────────────────────────────────────────────────
+
+
+def part10(tmp: Path) -> None:
+    """The headset importer's test bundle (headset_test_bundle.py, #105)."""
+    print("\nPart 10: the headset test bundle")
+    import bundle as headset_bundle
+    import headset_test_bundle as htb
+
+    lab = htb.validated(htb.build_lab())
+    objects = lab["modules"][0]["objects"]
+    prefabs = {o["prefab"] for o in objects}
+    check(set(headset_bundle.PRIMITIVES) <= prefabs,
+          "the test lab is valid json_lab and uses every primitive name")
+    colors = [o["color"] for o in objects if o.get("color")]
+    check(any(any(0 < v < 255 for v in c[:3]) for c in colors)
+          and not any(headset_bundle.unit_range_color(c) for c in colors),
+          "its colors are 0-255 and include mid-range channels")
+    names = [o["name"] for o in objects]
+    check(len(names) == len(set(names))
+          and all(c["target"] in names for clip in lab["modules"][0]["clips"] for c in clip["changes"]),
+          "object names are unique and every clip change targets one")
+
+    store = lib.LocalFolderStore(tmp / "libP10", create=True)
+    jpg = tmp / "moon.jpg"
+    jpg.write_bytes(jpeg_bytes())
+    store.put(lib.LibraryEntry(
+        asset_id="2k_moon", kind="texture", name="2k_moon", mapping="equirectangular",
+        description="Moon", pixels=[64, 32],
+        provenance=lib.Provenance(license="CC-BY-4.0", author="Solar System Scope", title="Moon",
+                                  source_url="https://example.invalid/moon.jpg")), {"texture": jpg})
+    zip_path = htb.build_bundle(tmp / "htb", store.root)
+    report = headset_bundle.validate_bundle(zip_path, complete=True)
+    check(zip_path.name == "FullTransmissionLab.zip" and report.ok and not report.missing
+          and not report.warnings,
+          "the bundle is named for the headset's test scene and passes validate --complete cleanly")
+    folder = zip_path.with_suffix("")
+    info, errors = headset_bundle.inspect_glb((folder / "Models" / "testArrow.glb").read_bytes())
+    check(not errors and headset_bundle.TINT_MATERIAL in info["materials"]
+          and {"collar", "front", "left"} <= set(info["materials"]),
+          "the arrow model has a tint material and three that must keep their colors")
+    credits = (folder / "CREDITS.txt").read_text(encoding="utf-8")
+    check(credits.startswith("Textures/2k_moon.jpg\n") and "Solar System Scope" in credits
+          and "License: CC-BY-4.0" in credits, "the CC-BY texture is credited")
+    report = headset_bundle.validate_bundle(htb.build_bundle(tmp / "htb_ph", store.root, placeholder=True))
+    check(report.ok and any(htb.MISSING_MODEL in m for m in report.missing),
+          "--placeholder adds a prefab nothing provides (missing, by design)")
+
+
 def main() -> int:
     saved_env = os.environ.pop(lib.LIBRARY_ENV, None)
     tmp = Path(tempfile.mkdtemp(prefix="provisioning_smoke_"))
@@ -3317,6 +3366,7 @@ def main() -> int:
         part7(tmp)
         part8(tmp)
         part9(tmp)
+        part10(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:
