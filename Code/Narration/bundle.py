@@ -57,7 +57,12 @@ CREDITS_FILE = "CREDITS.txt"   # optional; not .json, since the headset opens th
 # provisioning smoke test. demoPrefab is the module's own system object.
 BUILTIN_PREFABS = frozenset({"sunprefab", "moveablesphere", "clickablesphere", "tinysphere",
                              "textprefab", "robotidle", "demoprefab"})
+# In the app's Resources/Prefabs/ but not for labs: the headset's own nav button,
+# which it places itself in every module. It loads, so it is not "missing"; a lab
+# that names one gets a warning.
+HEADSET_ONLY_PREFABS = frozenset({"demobuttonprefab"})
 # Unity's built-in primitives, which the headset makes itself: no file is shipped.
+# The headset matches these ignoring case; a bundle writes them exactly.
 PRIMITIVES = ("spherePrimitive", "cubePrimitive", "planePrimitive",
               "capsulePrimitive", "cylinderPrimitive", "quadPrimitive")
 MAX_MODEL_TRIANGLES = 50_000      # per model file (= library.MAX_MODEL_TRIANGLES)
@@ -223,8 +228,10 @@ def asset_refs(lab) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
 
 def provided_prefab(name: str) -> bool:
     """True when a ``prefab`` value has to come from ``Models/``: not a built-in
-    (ignoring case, as Unity's Resources.Load does) and not a primitive."""
-    return name.lower() not in BUILTIN_PREFABS and name not in PRIMITIVES
+    (ignoring case, as Unity's Resources.Load does), not the headset's own nav
+    button and not a primitive."""
+    return (name.lower() not in BUILTIN_PREFABS and name.lower() not in HEADSET_ONLY_PREFABS
+            and name not in PRIMITIVES)
 
 
 def _colors(lab):
@@ -565,6 +572,9 @@ def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[st
         if name.lower() in lower_primitives and name not in PRIMITIVES:
             miss(f"prefab {name!r} must be written {lower_primitives[name.lower()]!r} "
                  f"(a primitive's name is exact), used by {_uses(found)}")
+        elif name.lower() in HEADSET_ONLY_PREFABS and name not in models:
+            warn(f"prefab {name!r} is the headset's own nav button, which it adds to "
+                 f"every module itself; used by {_uses(found)}")
         elif provided_prefab(name) and name not in models:
             absent("prefab", name, lower_models, MODEL_DIR, "glb", found)
     for name, found in texture_refs.items():
@@ -597,7 +607,8 @@ def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[st
     unit = [c for c in _colors(lab) if unit_range_color(c)]
     if unit:
         warn(f"{json_name}: {len(unit)} color(s) are on a 0-1 scale, e.g. {unit[0]}; "
-             "the bundle carries 0-255 (bundle.normalize_colors converts them)")
+             "the headset reads every color as 0-255, so these show as black "
+             "(bundle.normalize_colors converts them)")
 
 
 def validate_bundle(path: Path | str, complete: bool = False) -> Report:

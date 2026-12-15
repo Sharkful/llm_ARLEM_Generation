@@ -600,6 +600,11 @@ r, _ = provided("prov_prim", lab_edit=lambda d: d["modules"][0]["objects"][1].up
     prefab="CubePrimitive"))
 check(any("must be written 'cubePrimitive'" in m for m in r.missing),
       "a primitive's name is exact")
+r, _ = provided("prov_navbutton", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="demoButtonPrefab"))
+check(not any("demoButtonPrefab" in m for m in r.missing)
+      and any("demoButtonPrefab" in w and "nav button" in w for w in r.warnings),
+      "the headset's nav button prefab is in the app (not missing), but a lab using it is warned")
 r, _ = provided("prov_tris", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
     glb(triangles=bundle.MAX_MODEL_TRIANGLES + 1)))
 check(has_error(r, "over 50000"), "a model over the triangle budget is an error")
