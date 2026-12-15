@@ -60,6 +60,15 @@ strand) through ``build_assets.py --save``; crystals (the entry choice, 27 ions 
 halite, ionic radii, a block, space filling, a metal, diamond's bonds, a formula
 fallback); byte-identical output throughout.
 
+Part 11: simple shapes and UI mapping (#109): the shape names equal the headset
+contract's (``bundle.PRIMITIVES``), the thin ring (model convention, a ``tint`` material,
+closed, byte-identical) and its seed entry, seeding that builds and rebuilds it, the
+shape and implied-behaviour fields in describe and route, the gap in ``review_items``,
+and ``rewrite_lab.py`` with a fake text writer (headset shapes and the ring by name,
+library and alias hits, a textured shape, the panel keeping its name, scale, color and
+components, text children, clip text moved, a panel lying flat, --no-llm, a failed call,
+exit codes), then every wave-2 lab with a rule-made plan.
+
 Requires the project venv (pydantic, Pillow; Part 5 also anthropic and instructor;
 Parts 6 and 7 trimesh and matplotlib; Part 8 also manifold3d, scikit-image and shapely;
 Part 9 also gemmi).
@@ -891,7 +900,7 @@ def part3(tmp: Path) -> None:
     with routing.routing_scope([twin_model, twin]):
         both = routing.LabAssetPlan.model_validate({"assets": [
             {"name": "earth", "kind": "model", "description": "a globe", "search_keywords": ["earth", "globe"],
-             "form": "textured_primitive", "route": "shape", "reason": "r"},
+             "form": "textured_primitive", "route": "shape", "shape": "sphere", "reason": "r"},
             {"name": "earth", "kind": "texture", "description": "a map", "search_keywords": ["earth", "map"],
              "form": "real_surface", "route": "search", "reason": "r"}]})
     check([(a.kind, a.name) for a in both.assets] == [("model", "Earth"), ("texture", "earth")],
@@ -976,7 +985,7 @@ def part3(tmp: Path) -> None:
           and m["review_items"][0] == {"name": "dnaHelixPrefab", "kind": "model", "route": "component",
                                        "reason": "it grows as the strands separate", "description": "a dnaHelixPrefab",
                                        "objects": ["dnaHelix", "dnaHelix2"]}
-          and "flagged for a reviewer" in text,
+          and "2 for a reviewer (2 behaviour or impossible, 0 with implied" in text,
           "behaviour routed to 'component' is flagged for a reviewer, with its objects and reason")
     check(by["dnaDoubleHelixPrefab"]["status"] == "flagged"
           and m["review_items"][1]["same_as"] == "dnaHelixPrefab"
@@ -1189,8 +1198,9 @@ def part4(tmp: Path) -> None:
           "the asset block shows each object's components and a count over all its objects (clip changes too)")
     check(dom.uses[1].components == ["pointerReceiver (draggable)"],
           "an object draggable in any clip counts as draggable once (a change turning drag off isn't a second entry)")
-    check(reuse.SHAPES == routing.HEADSET_PRIMITIVES and "torus" not in reuse.SHAPES,
-          "a textured shape is one the headset makes today (Unity's primitives)")
+    check(reuse.SHAPES == routing.HEADSET_PRIMITIVES and len(reuse.SHAPES) == 12
+          and "torus" in reuse.SHAPES and "ring" not in reuse.SHAPES,
+          "a textured shape is one the headset builds itself (the contract's twelve; not the ring model)")
     prompt = reuse.build_prompt(lab, asked, pool)
     check("- 2k_mars [texture] 2k_mars:" in prompt and "[model] dnaHelixPrefab" in prompt
           and "text_prefab [model, built-in]" in prompt, "the prompt lists library entries and the assets")
@@ -3357,6 +3367,390 @@ def part10(tmp: Path) -> None:
           "--placeholder adds a prefab nothing provides (missing, by design)")
 
 
+# ── Part 11 ───────────────────────────────────────────────────────────
+
+
+def shape_lab() -> dict:
+    """A small valid lab with simple shapes and UI-like objects."""
+    obj = lambda **kw: {"position": [0, 1, 0], "scale": [1, 1, 1], **kw}  # noqa: E731
+    receiver = {"componentType": "pointerReceiver", "draggable": True}
+    return {
+        "labId": "shape_lab", "courseName": "Test", "objectives": ["see how launch angle sets the range"],
+        "modules": [
+            {"moduleName": "Launch", "description": "launching a ball", "educationalObjectives": ["a"],
+             "objects": [
+                 obj(prefab="vectorArrowPrefab", name="velocityArrow", scale=[0.05, 0.4, 0.05],
+                     color=[255, 0, 0, 255], components=[{"componentType": "simpleRotation", "rotationTime": 8}]),
+                 obj(prefab="VectorArrowPrefab", name="forceArrow"),
+                 obj(prefab="groundPlanePrefab", name="ground", texture="grass_texture"),
+                 obj(prefab="marsPrefab", name="mars"),
+                 obj(prefab="jupiterPrefab", name="jupiter"),
+                 obj(prefab="orbitMarkerPrefab", name="orbit"),
+                 obj(prefab="heartPrefab", name="heart"),
+                 obj(prefab="summaryPanelPrefab", name="summary", scale=[0.6, 0.4, 0.02], color=[20, 30, 60, 255],
+                     components=[{"componentType": "textMeshPro", "text": "Key ideas\\nRange"}, receiver]),
+                 obj(prefab="historyPanelPrefab", name="history"),
+                 obj(prefab="controlPanelPrefab", name="controls", scale=[0.5, 0.02, 0.3], color=[0.9, 0.9, 0.9, 1]),
+                 obj(prefab="controlPanelPrefab", name="controlsDragged", components=[receiver]),
+                 obj(prefab="sliderPrefab", name="angleSlider", scale=[0.4, 0.05, 0.05]),
+                 obj(prefab="textPrefab", name="summaryText",
+                     components=[{"componentType": "textMeshPro", "text": "Hello"}]),
+             ],
+             "clips": [
+                 {"clipName": "c1", "autoAdvance": False, "changeMeaning": "Introduces the launcher and its controls.",
+                  "narration": "Set the launch angle with the slider. The summary lists the key ideas.",
+                  "changes": [
+                      {"target": "summary", "color": [0, 0, 0, 255],
+                       "components": [{"componentType": "textMeshPro", "text": "Updated"}]},
+                      {"target": "history", "components": [{"componentType": "textMeshPro", "text": "Trial 1"}]},
+                      {"target": "angleSlider", "position": [0, 2, 0]}]},
+             ]},
+        ],
+    }
+
+
+def part11(tmp: Path) -> None:
+    print("\nPart 11: simple shapes and UI mapping (#109)")
+    import numpy as np
+    import trimesh
+
+    import audit
+    import bundle as headset_bundle
+    import provision_lab
+    import rewrite_lab
+    import routing
+    import shapes
+    sys.path.insert(0, str(ROOT / "Code" / "Schemas"))
+    from json_lab import Lab
+
+    # The shapes and the committed seed list
+    seed = {e.asset_id: e for e in lib.load_seed().entries if e.build}
+    check(set(seed) == {s.asset_id for s in shapes.PROVIDED.values()}
+          and all(seed[s.asset_id].name == s.name and seed[s.asset_id].build.shape == s.shape
+                  and seed[s.asset_id].description == s.description
+                  and shapes.resolve_params(s.shape, seed[s.asset_id].build.params) == s.params
+                  for s in shapes.PROVIDED.values()),
+          "the seed list holds the one provided shape, the thin ring, with its build parameters")
+    check(set(shapes.PROVIDED) == {"ring"} and shapes.HEADSET_PRIMITIVES == routing.HEADSET_PRIMITIVES
+          and tuple(shapes.PRIMITIVE_PREFABS.values()) == headset_bundle.PRIMITIVES
+          and shapes.prefab_for("arrow") == "arrowPrimitive" and shapes.prefab_for("ring") == "ringShape"
+          and headset_bundle.SAFE_NAME.match("ringShape")
+          and rewrite_lab.PANELS["panel"][2] == 0.02,
+          "the headset's twelve shapes are named as the headset contract names them; only the "
+          "thin ring is a model")
+    ok = True
+    for name in shapes.PROVIDED:
+        a, b = shapes.build(name, None, tmp / "shapes" / name), None
+        first = a["files"]["model"].read_bytes()
+        b = shapes.build(name, None, tmp / "shapes" / f"{name}_again")
+        m = trimesh.load(a["files"]["model"], force="mesh")
+        merged = m.copy()
+        merged.merge_vertices()
+        ok = ok and (first == b["files"]["model"].read_bytes() and lib._is_glb(a["files"]["model"])
+                     and abs(float(np.max(m.extents)) - 1.0) < 1e-4
+                     and np.allclose((m.bounds[0] + m.bounds[1]) / 2, 0, atol=1e-4)
+                     and merged.is_watertight and merged.volume > 0
+                     and a["entry"]["triangles"] == len(m.faces) <= lib.MAX_MODEL_TRIANGLES
+                     and lib._image_facts(a["files"]["thumbnail"])[0] == "PNG"
+                     and headset_bundle.inspect_glb(first) == (
+                         {"triangles": len(m.faces), "materials": [headset_bundle.TINT_MATERIAL], "images": []}, [])
+                     and not [p for p in lib.check_entry(lib.LibraryEntry(**a["entry"]))
+                              if p.level == "error" and "no model file" not in p.message])
+    check(ok, "the ring: a GLB in the model convention (unit cube, centered), closed, faces outward, one "
+              "material named tint, a thumbnail, byte-identical")
+    problems = []
+    for shape, params in (("pyramid", None), ("arrow", None), ("ring", {"length": 2}),
+                          ("ring", {"tube_radius": -1}), ("ring", {"sections": 2})):
+        try:
+            shapes.mesh(shape, params)
+        except shapes.ShapeError as exc:
+            problems.append(str(exc))
+    check(len(problems) == 5, "an unknown shape, a headset shape, an unknown or bad parameter: ShapeError")
+
+    # Seeding builds them
+    seed_path = tmp / "shape_seed.json"
+    doc = {"version": 1, "entries": [e.model_dump(exclude_none=True) for e in seed.values()]}
+    seed_path.write_text(json.dumps(doc), encoding="utf-8")
+    store = lib.LocalFolderStore(tmp / "libShapes", create=True)
+    r1 = lib.seed_library(store, seed_path, log=lambda *_: None)
+    errors = [p for p in store.validate()]
+    check([r.status for r in r1.results] == ["added"] and not errors
+          and all(store.get(i).file("thumbnail") and store.get(i).provenance.builder == "shape"
+                  for i in seed),
+          "seed builds the ring into the library, with a thumbnail, no problems")
+    before = store.identity()
+    r2 = lib.seed_library(store, seed_path, log=lambda *_: None)
+    check({r.status for r in r2.results} == {"unchanged"} and store.identity() == before,
+          "seeding again: unchanged (nothing rebuilt)")
+    doc["entries"][0]["build"]["params"]["tube_radius"] = 0.02
+    seed_path.write_text(json.dumps(doc), encoding="utf-8")
+    old_sha = store.get("shape_ring").file("model").sha256
+    r3 = lib.seed_library(store, seed_path, log=lambda *_: None)
+    check([r.status for r in r3.results].count("updated") == 1
+          and store.get("shape_ring").file("model").sha256 != old_sha,
+          "a changed build parameter rebuilds the shape")
+    store.path_of("shape_ring", "model").write_bytes(b"damaged")
+    r4 = lib.seed_library(lib.LocalFolderStore(tmp / "libShapes"), seed_path, log=lambda *_: None)
+    check(next(r for r in r4.results if r.asset_id == "shape_ring").status == "updated"
+          and not lib.LocalFolderStore(tmp / "libShapes").validate(), "a damaged file is rebuilt")
+    doc["entries"][0]["build"]["params"]["wobble"] = 1
+    doc["entries"].append({**doc["entries"][0], "asset_id": "both", "name": "both",
+                           "download": {"url": "https://example.org/x.glb"}})
+    bad_seed = tmp / "shape_seed_bad.json"
+    bad_seed.write_text(json.dumps(doc), encoding="utf-8")
+    try:
+        lib.load_seed(bad_seed)
+        refused = False
+    except lib.LibraryError:
+        refused = True
+    doc["entries"].pop()
+    bad_seed.write_text(json.dumps(doc), encoding="utf-8")
+    r5 = lib.seed_library(lib.LocalFolderStore(tmp / "libShapes"), bad_seed, log=lambda *_: None)
+    check(refused and [r.status for r in r5.results].count("failed") == 1
+          and "wobble" in next(r for r in r5.results if r.status == "failed").detail,
+          "a built entry with a download is refused; an unknown parameter fails only its shape")
+
+    # Describe and route: the shape and the implied behaviour
+    lab = shape_lab()
+    Lab.model_validate(lab)
+    lab_path = tmp / "shape_lab_output.json"
+    lab_path.write_text(json.dumps(lab), encoding="utf-8")
+    reqs = audit.audit_lab(lab)
+    by = {r.name: r for r in reqs}
+    check(by["controlPanelPrefab"].bare_objects == ["controls"] and by["summaryPanelPrefab"].bare_objects == []
+          and by["vectorArrowPrefab"].bare_objects == ["forceArrow"],
+          "audit: the objects of an asset that carry no behaviour component")
+    asked = [by["vectorArrowPrefab"], by["controlPanelPrefab"]]
+
+    def planned(name, **kw):
+        return {"name": name, "kind": "model", "description": "d", "search_keywords": ["a", "b"],
+                "form": "diagram_element", "route": "shape", "reason": "r", **kw}
+    with routing.routing_scope(asked):
+        try:
+            routing.LabAssetPlan.model_validate({"assets": [
+                planned("vectorArrowPrefab"), planned("controlPanelPrefab", shape="pyramid")]})
+            text = ""
+        except Exception as exc:
+            text = str(exc)
+        plan = routing.LabAssetPlan.model_validate({"assets": [
+            planned("vectorArrowPrefab", shape="arrow", implied_behaviour="point it"),
+            planned("controlPanelPrefab", route="ui", form="ui", shape="cube", implied_behaviour=" drag sliders ")]})
+    got = {a.name: a for a in plan.assets}
+    check(text.count("route shape needs shape") == 2 and "torus" in text and "ring" in text,
+          "routing: a shape route without one of the listed shapes -> one error naming them")
+    check(got["vectorArrowPrefab"].shape == "arrow" and got["vectorArrowPrefab"].implied_behaviour is None
+          and got["controlPanelPrefab"].shape is None and got["controlPanelPrefab"].implied_behaviour == "drag sliders",
+          "routing: shape only on the shape route, implied_behaviour only on the ui route")
+    prompt = routing.build_prompt(lab, asked)
+    schema = routing.PlannedAsset.model_json_schema()
+    check("SHAPES" in prompt and "- arrow:" in prompt and "- cube:" in prompt and "implied_behaviour" in prompt
+          and "shape" not in schema["required"] and "implied_behaviour" not in schema["required"],
+          "the prompt lists every shape; both new fields are optional in the tool schema")
+
+    # A dry run, then the rewrite. The library: the shapes, an alias and two textures.
+    jpg = tmp / "shape_tex.jpg"
+    jpg.write_bytes(jpeg_bytes())
+    store = lib.LocalFolderStore(tmp / "libShapes")
+    for tex in ("2k_jupiter", "2k_mars"):
+        store.put(lib.LibraryEntry(asset_id=tex, kind="texture", name=tex, mapping="equirectangular",
+                                   description=tex, pixels=[64, 32],
+                                   provenance=lib.Provenance(license="CC0-1.0")), {"texture": jpg})
+    store.put(lib.LibraryEntry(asset_id="text_prefab", kind="model", name="textPrefab", builtin=True,
+                               description="text", review="builtin"))
+    store.add_alias("shape_ring", "orbitMarkerPrefab")
+    libdir = str(tmp / "libShapes")
+    out = tmp / "shape_out"
+    router = fake_router({
+        "reuse": {"jupiterPrefab": {"decision": "textured_shape", "shape": "sphere", "texture_id": "2k_jupiter"}},
+        "vectorArrowPrefab": {"route": "shape", "form": "diagram_element", "shape": "arrow"},
+        "groundPlanePrefab": {"route": "shape", "form": "diagram_element", "shape": "plane"},
+        "marsPrefab": {"route": "shape", "form": "textured_primitive", "shape": "sphere",
+                       "search_keywords": ["mars texture map", "mars surface"]},
+        "summaryPanelPrefab": {"route": "ui", "form": "ui"},
+        "historyPanelPrefab": {"route": "ui", "form": "ui", "same_as": "summaryPanelPrefab"},
+        "controlPanelPrefab": {"route": "ui", "form": "ui", "implied_behaviour": "drag sliders to set the launch"},
+        "sliderPrefab": {"route": "ui", "form": "ui", "implied_behaviour": "drag it to set the angle"}})
+
+    def dry_run():
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = provision_lab.main([str(lab_path), "--dry-run", "--library", libdir],
+                                      call_fn=router, output_root=out)
+        folder = max(out.rglob("provisioning_manifest.json"), key=os.path.getmtime).parent
+        return code, buf.getvalue(), folder
+
+    code, text, run_dir = dry_run()
+    manifest = json.loads((run_dir / "provisioning_manifest.json").read_text(encoding="utf-8"))
+    gaps = {i["name"]: i for i in manifest["review_items"]}
+    recs = {a["name"]: a for a in manifest["assets"]}
+    check(code == 0 and set(gaps) == {"controlPanelPrefab", "sliderPrefab"}
+          and gaps["controlPanelPrefab"]["objects"] == ["controls"]
+          and gaps["controlPanelPrefab"]["gap"] == "implied_behaviour" and gaps["sliderPrefab"]["route"] == "ui"
+          and recs["controlPanelPrefab"]["status"] == "planned"
+          and recs["controlPanelPrefab"]["behaviour_gap"]["objects"] == ["controls"]
+          and "2 with implied behaviour" in text,
+          "dry run: implied behaviour with no component is in review_items; the asset is still planned")
+    check(recs["orbitMarkerPrefab"]["status"] == "available" and recs["orbitMarkerPrefab"]["library"]["matched"] == "alias"
+          and recs["vectorArrowPrefab"]["plan"]["shape"] == "arrow" and "arrow:" in text,
+          "dry run: a lab name aliased to a provided shape is available; the plan records each shape")
+
+    def writer(response_model, messages, max_retries):
+        ids = re.findall(r"^PANEL (\S+)$", messages[0]["content"], flags=re.M)
+        writer.prompt, writer.ids = messages[0]["content"], ids
+        if writer.fail:
+            raise RuntimeError("no service")
+        return response_model.model_validate({"panels": [
+            {"id": i.upper(), "title": "" if "lider" in i else "Controls",
+             "body": "Launch angle" if "lider" in i else "Set the launch angle.\nThen press launch."}
+            for i in ids]})
+    writer.fail = False
+
+    def rewrite_run(*args, call_fn=writer, folder=None):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = rewrite_lab.main([str(folder or run_dir), "--library", libdir, *args], call_fn=call_fn)
+        return code, buf.getvalue()
+
+    code, text = rewrite_run()
+    res = json.loads((run_dir / "rewrite_results.json").read_text(encoding="utf-8"))
+    new = json.loads((run_dir / "rewritten" / lab_path.name).read_text(encoding="utf-8"))
+    Lab.model_validate(new)
+    objs = {o["name"]: o for o in new["modules"][0]["objects"]}
+    check(code == 0 and res["status"] == "rewritten" and res["checks"]["valid_lab"] and res["checks"]["components_kept"]
+          and json.loads(lab_path.read_text(encoding="utf-8")) == lab,
+          "rewrite: a valid Lab with every component kept; the original is untouched")
+    check(objs["velocityArrow"]["prefab"] == "arrowPrimitive" and objs["forceArrow"]["prefab"] == "arrowPrimitive"
+          and objs["velocityArrow"]["scale"] == [0.05, 0.4, 0.05] and objs["velocityArrow"]["color"] == [255, 0, 0, 255]
+          and objs["velocityArrow"]["components"] == lab["modules"][0]["objects"][0]["components"]
+          and objs["ground"]["prefab"] == "planePrimitive" and objs["ground"]["texture"] == "grass_texture"
+          and objs["orbit"]["prefab"] == "ringShape" and objs["heart"]["prefab"] == "heartPrefab"
+          and all(o["prefab"] in headset_bundle.PRIMITIVES for n, o in objs.items()
+                  if n in ("velocityArrow", "ground", "mars", "jupiter", "summary", "history", "controls")),
+          "shapes: a headset shape by the contract's name, scale, color and components kept; an alias "
+          "hit names its entry (the ring model); other routes are left alone")
+    check(objs["jupiter"]["prefab"] == "spherePrimitive" and objs["jupiter"]["texture"] == "2k_jupiter"
+          and objs["mars"]["prefab"] == "spherePrimitive" and "texture" not in objs["mars"]
+          and [i["name"] for i in res["images_pending"]] == ["marsPrefab"]
+          and res["images_pending"][0]["search_keywords"] == ["mars texture map", "mars surface"]
+          and res["counts"]["objects_left_for_other_routes"] == {"search": 1},
+          "a textured shape takes its library texture; a shape still needing an image is listed, not faked")
+    summary, kids = objs["summary"], [o for o in new["modules"][0]["objects"] if o.get("parent") == "summary"]
+    check(summary["prefab"] == "cubePrimitive" and summary["scale"] == [0.6, 0.4, 0.02]
+          and summary["color"] == [20, 30, 60, 255] and summary["components"] == [{"componentType": "pointerReceiver", "draggable": True}]
+          and len(kids) == 1 and kids[0]["prefab"] == "textPrefab" and kids[0]["name"] == "summaryText2"
+          and kids[0]["components"] == [{"componentType": "textMeshPro", "text": "Key ideas\\nRange"}]
+          and kids[0]["position"][2] < -0.5 and "summary" not in writer.ids,
+          "ui: the panel keeps its name, scale, color and components; the lab's own text moves, "
+          "unchanged, to a textPrefab child in front (a name already taken is not reused)")
+    sx, sy, sz = kids[0]["scale"]
+    check(abs(sx * 0.6 - sy * 0.4) < 1e-3 and abs(sx * 0.6 - sz * 0.02) < 1e-3 and sy * 0.4 * 30 / 72 * 2 * 1.25 <= 0.4,
+          "the child's scale undoes the panel's, and its two lines fit the panel")
+    changes = new["modules"][0]["clips"][0]["changes"]
+    check(changes[0] == {"target": "summary", "color": [0, 0, 0, 255]}
+          and changes[1] == {"target": "summaryText2", "components": [{"componentType": "textMeshPro", "text": "Updated"}]}
+          and changes[2] == {"target": "historyText", "components": [{"componentType": "textMeshPro", "text": "Trial 1"}]}
+          and changes[3] == {"target": "angleSlider", "position": [0, 2, 0]} and len(changes) == 4,
+          "clip changes stay on the panel; their text goes to the child (an emptied change is dropped)")
+    history = next(p for p in res["panels"] if p["object"] == "history")
+    check(history["text_source"] == "clips" and objs["historyText"]["components"][0]["text"] == ""
+          and objs["history"]["prefab"] == "panelPrimitive" and history["panel"] == "panel"
+          and abs(objs["historyText"]["position"][2] + 0.015) < 1e-6,
+          "a panel merged into another is mapped too; text a later clip writes starts empty; a uniform "
+          "scale takes the headset's panel, its text just in front of z = -0.01")
+    flat, flat_kids = objs["controls"], [o for o in new["modules"][0]["objects"] if o.get("parent") == "controls"]
+    check(set(writer.ids) == {"m1/controls", "m1/controlsDragged", "m1/angleSlider"}
+          and [k["name"] for k in flat_kids] == ["controlsTitle", "controlsText"]
+          and all(k["eulerAngles"] == [90, 0, 0] and k["position"][1] > 0.5 for k in flat_kids)
+          and flat_kids[0]["position"][2] > flat_kids[1]["position"][2]
+          and flat_kids[0]["components"][0]["color"] == [20, 20, 20, 255]
+          and "\n" in flat_kids[1]["components"][0]["text"]
+          and [o["components"][0]["text"] for o in new["modules"][0]["objects"] if o.get("parent") == "angleSlider"]
+          == ["Launch angle"] and "drag it to set the angle" in writer.prompt,
+          "one text call for the panels with no text: a title and a body, dark on a light panel (0-1 "
+          "colors read); a panel lying flat carries them on top")
+    check(objs["controlsDragged"]["components"] == [{"componentType": "pointerReceiver", "draggable": True}]
+          and sorted(i["object"] for i in res["review_items"]) == ["angleSlider", "controls"]
+          and all(i["gap"] == "implied_behaviour" for i in res["review_items"])
+          and res["counts"]["by_text_source"] == {"clips": 1, "lab": 1, "llm": 3}
+          and res["counts"]["text_overflow"] == 0 and res["settings"]["primitive_prefabs"]["cube"] == "cubePrimitive"
+          and lib._image_facts(run_dir / "preview" / "ui_panels.png")[0] == "PNG",
+          "results: implied-behaviour gaps per object in review_items, counts, the primitive names used, "
+          "and a preview sheet")
+
+    code, text = rewrite_run("--no-llm", "--panel", "cube", "--no-preview", call_fn=None)
+    res2 = json.loads((run_dir / "rewrite_results.json").read_text(encoding="utf-8"))
+    new2 = json.loads((run_dir / "rewritten" / lab_path.name).read_text(encoding="utf-8"))
+    names = {o["name"]: o for o in new2["modules"][0]["objects"]}
+    check(code == 0 and res2["text"] is None and res2["counts"]["by_text_source"] == {"clips": 1, "lab": 1, "name": 3}
+          and names["angleSliderTitle"]["components"][0]["text"] == "Angle Slider"
+          and names["history"]["prefab"] == "cubePrimitive" and res2["checks"]["valid_lab"],
+          "--no-llm: no call, a panel with no text gets its name; --panel cube")
+    writer.fail = True
+    code, text = rewrite_run()
+    res3 = json.loads((run_dir / "rewrite_results.json").read_text(encoding="utf-8"))
+    check(code == 1 and "no service" in res3["text"]["error"] and res3["status"] == "rewritten"
+          and res3["counts"]["by_text_source"].get("name") == 3 and "the panel text call failed" in text,
+          "a failed text call: exit 1, the lab still rewritten with names as titles")
+    writer.fail = False
+    with rewrite_lab.panel_text_scope(["m1/a", "m1/b"]):
+        try:
+            rewrite_lab.PanelTexts.model_validate({"panels": [
+                {"id": "m1/a", "title": "x" * 80, "body": ""}, {"id": "m1/a", "title": "t", "body": ""},
+                {"id": "m9/z", "title": "t", "body": ""}]})
+            text = ""
+        except Exception as exc:
+            text = str(exc)
+    check(all(w in text for w in ("at most 60", "more than once", "not one of the listed", "missing: m1/b")),
+          "panel text: every problem in one error")
+
+    other = tmp / "shape_other"
+    other.mkdir()
+    (other / "provisioning_manifest.json").write_text(json.dumps({**manifest, "status": "audited"}), encoding="utf-8")
+    code_audited = rewrite_run(folder=other)[0]
+    (other / "provisioning_manifest.json").write_text(json.dumps(
+        {**manifest, "source": {**manifest["source"], "labId": "another"}}), encoding="utf-8")
+    code_lab = rewrite_run(folder=other)[0]
+    check(rewrite_run(folder=tmp / "nowhere")[0] == 2 and code_audited == 2 and code_lab == 2
+          and rewrite_run("--model", "no-such-model", call_fn=None)[0] == 2
+          and not (other / "rewrite_results.json").exists(),
+          "CLI: no manifest, a plan that isn't planned, another lab, an unknown model -> exit 2")
+
+    # Every wave-2 lab, with a plan made by rule (names that say panel, arrow, ring, ...)
+    ui_words = re.compile(r"panel|board|slider|button|card|readout|label|menu|legend")
+    shape_words = (("arrow", "arrow"), ("vector", "arrow"), ("ring", "ring"), ("orbit", "ring"),
+                   ("plane", "plane"), ("ground", "plane"), ("platform", "cube"), ("grid", "grid"),
+                   ("cone", "cone"), ("dome", "dome"), ("block", "cube"))
+    labs = bad = panels = shaped = 0
+    for f in sorted((ROOT / "Artifacts" / "Data" / "Benchmark" / "Outputs").glob("*json_lab*_output.json")):
+        try:
+            wave = audit.load_lab(f)
+        except audit.InputError:
+            continue   # an L1 outline
+        assets = []
+        for r in audit.audit_lab(wave):
+            rec = {"name": r.name, "kind": r.kind, "status": "planned",
+                   "plan": {"route": "search", "form": "object", "description": "d"}}
+            n = r.name.lower()
+            if r.kind == "model" and n == "textprefab":
+                continue
+            if r.kind == "model" and ui_words.search(n):
+                rec["plan"] = {"route": "ui", "form": "ui", "description": "a panel", "implied_behaviour": "use it"}
+            elif r.kind == "model" and any(w in n for w, _ in shape_words):
+                rec["plan"] = {"route": "shape", "form": "diagram_element", "description": "d",
+                               "shape": next(s for w, s in shape_words if w in n)}
+            assets.append(rec)
+        decisions, _ = rewrite_lab.asset_decisions({"assets": assets}, {})
+        done, record = rewrite_lab.rewrite(wave, decisions, {}, no_text=True)
+        result = rewrite_lab.check(wave, done, record)
+        labs += 1
+        bad += bool(result["problems"])
+        panels += len(record["panels"])
+        shaped += sum(len(a["objects"]) for a in record["assets"] if a["how"] == "shape")
+    check(labs > 100 and bad == 0 and panels > 100 and shaped > 100,
+          f"all {labs} wave-2 labs rewrite into valid Labs with every component kept "
+          f"({panels} panels, {shaped} shape objects, by a rule-made plan)")
+
+
 def main() -> int:
     saved_env = os.environ.pop(lib.LIBRARY_ENV, None)
     tmp = Path(tempfile.mkdtemp(prefix="provisioning_smoke_"))
@@ -3371,6 +3765,7 @@ def main() -> int:
         part8(tmp)
         part9(tmp)
         part10(tmp)
+        part11(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:

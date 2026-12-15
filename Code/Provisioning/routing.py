@@ -27,6 +27,7 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import builders
+import shapes
 from audit import AssetRequest
 from library import name_key
 
@@ -66,19 +67,19 @@ REVIEW_ROUTES = {
     "impossible": "Can't be provided as a 3D model or texture from what the lab gives: it needs data, "
                   "content or behaviour the lab doesn't specify. Flagged for a reviewer.",
 }
-# Unity's built-in primitives: the headset makes these itself (PROVISIONING.md, "Simple
-# shapes"). Shapes Unity lacks are provided once as library models (#109).
-HEADSET_PRIMITIVES = ("sphere", "cube", "plane", "capsule", "cylinder", "quad")
+# The shapes the headset builds itself (Code/HEADSET_CONTRACT.md; PROVISIONING.md, "Simple
+# shapes"). Only the thin ring is provided as a library model (shapes.py, #109).
+HEADSET_PRIMITIVES = shapes.HEADSET_PRIMITIVES
 
 MODEL_ROUTES = {
     "shape": "A simple shape, colored and scaled by the lab, optionally with a real image on it found "
              f"in a texture library. The headset makes {', '.join(HEADSET_PRIMITIVES)} "
-             "itself; arrow, ring or torus, cone, dome, grid and rounded panel are provided once. For "
+             f"itself; a thin {', '.join(shapes.PROVIDED)} is provided as a model. Say which in shape. For "
              "diagram elements in any subject (vectors, axes, orbit rings, ground planes, markers, "
              "regions, blocks) and for things whose look is an image on a simple shape (planets, moons, "
              "stars, a coin, a map, a screen).",
     "ui": "Not a 3D model: a panel, board, label, readout, legend, menu, button or slider. Becomes a "
-          "flat panel with text on it.",
+          "flat panel with text on it, keeping the components the lab gave it.",
     "search": "A recognizable real object or organism to find in free 3D model libraries: anatomy, "
               "cells, instruments, lab equipment, animals, plants, vehicles, tools, buildings.",
     "composite": "Assembled by code from a plan of simple colored parts: basic shapes, profiles spun "
@@ -193,7 +194,7 @@ class PlannedAsset(BaseModel):
     # errors would stop validation before that check runs, and cost a reask each). The
     # schema sent to the LLM still marks them required (strict_schema).
     model_config = ConfigDict(json_schema_extra=strict_schema(
-        {"must_be_right", "same_as", "builder_input", "builder_options"}))
+        {"must_be_right", "same_as", "builder_input", "builder_options", "shape", "implied_behaviour"}))
 
     name: str = Field(description="The asset's name, exactly as listed.")
     kind: str = Field("", description="The asset's kind, as listed.",
@@ -228,6 +229,15 @@ class PlannedAsset(BaseModel):
         default_factory=list,
         description="Only for a builder route: the options from that builder's list that this lab "
                     "needs (e.g. lone_pairs). Otherwise empty.")
+    shape: Optional[str] = Field(
+        None,
+        description="Only for the shape route: which of the listed shapes it is ("
+                    + ", ".join(shapes.SHAPES) + "). Otherwise null.")
+    implied_behaviour: Optional[str] = Field(
+        None,
+        description="Only for the ui route: what its name or the lab's use of it implies students "
+                    "can do with it, in a few words (e.g. 'drag a slider to set the launch angle', "
+                    "'press buttons to choose an answer'). Null when it only shows information.")
 
 
 class LabAssetPlan(BaseModel):
@@ -267,6 +277,13 @@ class LabAssetPlan(BaseModel):
                     offered = ", ".join(builder.option_names()) or "none"
                     problems.append(f"{name!r}: {a.route} has no option {', '.join(map(repr, unknown))} "
                                     f"(its options: {offered})")
+            if a.route == "shape":
+                if a.shape not in shapes.SHAPES:
+                    problems.append(f"{name!r}: route shape needs shape, one of {', '.join(shapes.SHAPES)} "
+                                    f"(got {a.shape!r})")
+            else:
+                a.shape = None
+            a.implied_behaviour = ((a.implied_behaviour or "").strip() or None) if a.route == "ui" else None
             n = len([w for w in a.search_keywords if w.strip()])
             if not MIN_KEYWORDS <= n <= MAX_KEYWORDS:
                 problems.append(f"{name!r}: give {MIN_KEYWORDS} to {MAX_KEYWORDS} search keywords "
@@ -398,6 +415,8 @@ ASSETS TO PLAN ({models} model(s), {textures} texture(s))
 
 {_options("ROUTES FOR TEXTURES", routes_for("texture"))}
 
+{_options("SHAPES (for the shape route; each fits a 1 x 1 x 1 box before the lab's scale)", shapes.shape_notes())}
+
 RULES
 - Plan every listed asset exactly once, with its name exactly as listed and its listed kind.
 - Choose the form and the route by what the asset is and how it looks, never by the lab's subject.
@@ -410,6 +429,12 @@ asset, and give builder_input (what it needs) and only the builder_options this 
 - same_as: only when two listed names are clearly one object in this lab (e.g. 'dnaHelixPrefab' and \
 'dnaDoubleHelixPrefab' both showing the same double helix). Different states, cut-aways or views of a \
 thing (a heart and a heart cross-section) are different assets.
+- The shape route needs shape: the one listed shape the lab's scale and color turn into this asset (a \
+block or platform is a cube, a ground is a plane, a vector is an arrow, an orbit is a ring). Its form is \
+"textured_primitive" only when its look is an image on it; then give search_keywords for that image.
+- The ui route keeps every component the lab gave the object. implied_behaviour: what students are meant \
+to do with it according to its name, objects and narration (drag a slider, press a button), or null when \
+it only shows information. A reviewer is told when the lab gave such an object no component.
 - A texture is a picture wrapped onto a model. A texture with words, labels or a diagram is "draw".
 - Use "component" for behaviour the lab named as an asset (something that changes, grows, moves or \
 reacts), and "impossible" only when nothing can be made from what the lab gives. Say why in reason: \

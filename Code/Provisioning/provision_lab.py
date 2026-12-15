@@ -126,7 +126,7 @@ class Known:
 def _asset_record(r: audit.AssetRequest) -> dict:
     rec = r.to_json()
     return {k: rec[k] for k in ("name", "kind", "spellings", "use_count", "modules", "uses",
-                                "components", "narration", "purpose")}
+                                "components", "bare_objects", "narration", "purpose")}
 
 
 def _reuse_record(d) -> dict:
@@ -250,6 +250,27 @@ def build_manifest(input_path: Path, lab: dict, metrics: Optional[dict], known: 
         if a["plan"].get("same_as"):
             item["same_as"] = a["plan"]["same_as"]
         review_items.append(item)
+    # Implied behaviour (#109): a UI-like asset is still provided (a panel with text), but
+    # where its name implies something students do and the lab gave the object no
+    # component, the gap is a reviewer's to close.
+    by_key = {(a["kind"], library.name_key(a["name"])): a for a in assets}
+    for a in assets:
+        if a["status"] not in ("planned", "merged"):
+            continue
+        own = a["plan"]
+        target = by_key.get((a["kind"], library.name_key(own["same_as"]))) if own.get("same_as") else None
+        p = own if own["route"] == "ui" else (target or {}).get("plan") or {}
+        if p.get("route") != "ui" or not p.get("implied_behaviour") or not a["bare_objects"]:
+            continue
+        a["behaviour_gap"] = {"implied": p["implied_behaviour"], "objects": a["bare_objects"]}
+        item = {"name": a["name"], "kind": a["kind"], "route": "ui", "gap": "implied_behaviour",
+                "reason": f"its name implies behaviour ({p['implied_behaviour']}), but the lab gives "
+                          f"{len(a['bare_objects'])} of its {a['use_count']} object(s) no component; "
+                          f"the panel is provided without it",
+                "description": own["description"], "objects": sorted(set(a["bare_objects"]))}
+        if own.get("same_as"):
+            item["same_as"] = own["same_as"]
+        review_items.append(item)
     # Assets that would each be provided (or reviewed) once: merged ones follow their target.
     routes = Counter(a["plan"]["route"] for a in assets
                      if a["status"] in ("planned", "flagged") and not a["plan"].get("same_as"))
@@ -265,7 +286,7 @@ def build_manifest(input_path: Path, lab: dict, metrics: Optional[dict], known: 
         status = "planned"
     return {
         "tool": "provision_lab",
-        "stage": "plan (#106, #108)",
+        "stage": "plan (#106, #108, #109)",
         "status": status,
         "source": {
             "input": _rel(input_path),
@@ -294,8 +315,9 @@ def build_manifest(input_path: Path, lab: dict, metrics: Optional[dict], known: 
             "by_route": dict(sorted(routes.items())),
             "by_form": dict(sorted(forms.items())),
         },
-        # Assets the plan says are behaviour or can't be made: for a reviewer, who can have
-        # them turned into components (#116). Nothing is provided for them.
+        # For a reviewer (#116): assets the plan says are behaviour or can't be made (nothing
+        # is provided for them), and UI-like assets whose name implies behaviour the lab
+        # gave them no component for (the panel is provided; "gap": "implied_behaviour").
         "review_items": review_items,
         "assets": assets,
         "provenance": provenance(),
@@ -328,6 +350,8 @@ def _print_plan(manifest: dict) -> None:
                 what = f"same as {p['same_as']}"
             elif a["status"] == "flagged":
                 what = f"FLAGGED {p['route']:10} {p['reason'][:80]}"
+            elif p.get("shape"):
+                what = f"{p['route']:10} {p['form']:18} {p['shape']}: {p['description'][:56]}"
             elif p.get("builder_input"):
                 opts = f" [{', '.join(p['builder_options'])}]" if p.get("builder_options") else ""
                 what = f"{p['route']:10} {p['form']:18} {p['builder_input']!r}{opts}"
@@ -342,7 +366,9 @@ def _print_plan(manifest: dict) -> None:
     if c["by_route"]:
         print("routes: " + ", ".join(f"{n} {r}" for r, n in c["by_route"].items()))
     if manifest["review_items"]:
-        print(f"{len(manifest['review_items'])} flagged for a reviewer (behaviour or impossible; "
+        gaps = sum(i.get("gap") == "implied_behaviour" for i in manifest["review_items"])
+        print(f"{len(manifest['review_items'])} for a reviewer ({len(manifest['review_items']) - gaps} "
+              f"behaviour or impossible, {gaps} with implied behaviour the lab gave no component; "
               f"see review_items in the manifest)")
     al = manifest["aliases"]
     if al.get("saved"):

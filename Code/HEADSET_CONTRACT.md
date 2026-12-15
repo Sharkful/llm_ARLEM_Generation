@@ -94,10 +94,11 @@ the headset's shape instead of building and bundling a file. One exception: the 
 | `ring` (a thin orbit ring) | **still a provided model** | the headset's `torusPrimitive` has a tube 0.2 m thick at scale 1. Scaling can't thin a tube, so it can't draw an orbit line |
 | (new) `torus` | `torusPrimitive` | a thick ring or donut, if a lab needs one |
 
-So `routing.HEADSET_PRIMITIVES` (and `reuse.SHAPES`, which follows it) grows to the
-eleven shapes with a `Primitive` name above, and the only shape still built and seeded
-as a model is the thin ring. This file and `bundle.PRIMITIVES` already say so; the
-code change belongs to #109.
+So `shapes.HEADSET_PRIMITIVES` (which `routing.HEADSET_PRIMITIVES` and `reuse.SHAPES`
+follow) holds the twelve shapes with a `Primitive` name above (#109 calls the board
+`panel`), and the only shape still built and seeded as a model is the thin ring
+(`ringShape`, one `tint` material). `shapes.PRIMITIVE_PREFABS` is kept equal to
+`bundle.PRIMITIVES` by the provisioning smoke test.
 
 `validate` lists a `prefab` that is none of 1–3 as **missing** (as it does a
 primitive name in the wrong case), and a model file no object uses as a warning.

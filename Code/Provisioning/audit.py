@@ -61,6 +61,9 @@ class AssetRequest:
     # behaviour component -> how many of the asset's objects carry it (all uses, not
     # only the kept ones), so a judge can tell a marker from something students drag
     components: dict[str, int] = field(default_factory=dict)
+    # its objects with no behaviour component at all (every use): a panel whose name
+    # implies controls but that carries none is a gap for a reviewer (#109)
+    bare_objects: list[str] = field(default_factory=list)
 
     @property
     def key(self) -> str:
@@ -216,6 +219,8 @@ def audit_lab(lab: dict, purposes: Optional[dict[str, str]] = None) -> list[Asse
                 req.use_count += 1
                 for b in behaviour:
                     req.components[b] = req.components.get(b, 0) + 1
+                if kind == "model" and not behaviour:
+                    req.bare_objects.append(obj.get("name", ""))
                 if m_index not in req.modules:
                     req.modules.append(m_index)
                 if len(req.uses) < MAX_USES:

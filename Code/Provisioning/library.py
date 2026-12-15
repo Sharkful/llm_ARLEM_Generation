@@ -792,6 +792,15 @@ class SeedDownload(BaseModel):
     bytes: Optional[int] = None
 
 
+class SeedBuild(BaseModel):
+    """An asset made by code instead of downloaded: a provided shape (``shapes.py``, #109)."""
+    model_config = ConfigDict(extra="forbid")
+
+    builder: Literal["shape"] = "shape"
+    shape: str
+    params: dict[str, float] = Field(default_factory=dict)
+
+
 class SeedEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -806,6 +815,7 @@ class SeedEntry(BaseModel):
     tags: list[str] = Field(default_factory=list)
     notes: Optional[str] = None
     download: Optional[SeedDownload] = None
+    build: Optional[SeedBuild] = None
     provenance: Optional[Provenance] = None
 
 
@@ -826,6 +836,10 @@ def load_seed(path: Path = SEED_FILE) -> SeedList:
     dupes = sorted({i for i in ids if ids.count(i) > 1})
     if dupes:
         raise LibraryError(f"{path}: duplicate asset_id {', '.join(dupes)}")
+    both = [e.asset_id for e in seed.entries if e.build and (e.download or e.builtin or e.kind != "model")]
+    if both:
+        raise LibraryError(f"{path}: a built entry is a model with no download and not built-in: "
+                           f"{', '.join(both)}")
     return seed
 
 
@@ -895,10 +909,51 @@ def _intact_files(store: LocalFolderStore, entry: Optional[LibraryEntry]) -> dic
     return out
 
 
+def _seed_built(store: LocalFolderStore, s: SeedEntry, log) -> SeedResult:
+    """Seed an entry made by code (a provided shape, #109): built from the seed list's
+    parameters, and rebuilt only when they or the builder's version changed, or its
+    files are missing or damaged."""
+    import shapes
+    old = store.get(s.asset_id)
+    work = None
+    try:
+        made = shapes.entry_for(s.build.shape, s.build.params)
+        prov = Provenance(**made["provenance"])
+        was = old.provenance if old else None
+        current = (was is not None and was.builder == prov.builder
+                   and was.builder_version == prov.builder_version and was.record_id == prov.record_id
+                   and {"model", "thumbnail"} <= set(_intact_files(store, old)))
+        entry = _entry_from_seed(s, old)
+        prov.obtained = (was.obtained if current else None) or now_iso()
+        entry.provenance = prov
+        files: dict[str, Path] = {}
+        if not current:
+            work = Path(tempfile.mkdtemp(prefix="seed_build_"))
+            log(f"  building {s.asset_id} ({s.build.shape})")
+            built = shapes.build(s.build.shape, s.build.params, work)
+            entry.bounds, entry.triangles = built["entry"]["bounds"], built["entry"]["triangles"]
+            files = built["files"]
+        elif _same(old, entry):
+            return SeedResult(s.asset_id, "unchanged")
+        store.put(entry, files)
+        return SeedResult(s.asset_id, "updated" if old is not None else "added")
+    except ConcurrentWriteError:
+        raise
+    except Exception as exc:
+        detail = str(exc) if isinstance(exc, (LibraryError, shapes.ShapeError)) \
+            else f"{type(exc).__name__}: {exc}"
+        return SeedResult(s.asset_id, "failed", detail)
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def _seed_one(store: LocalFolderStore, s: SeedEntry, *, pin: bool, log,
               save_pin) -> SeedResult:
     """Seed one entry. Raises ``ConcurrentWriteError`` (after which the store holds
     the current index) so the caller can retry; any other failure is the result."""
+    if s.build is not None:
+        return _seed_built(store, s, log)
     old = store.get(s.asset_id)
     entry = _entry_from_seed(s, old)
     retries = 0
