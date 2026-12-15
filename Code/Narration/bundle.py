@@ -62,6 +62,14 @@ BUILTIN_PREFABS = frozenset({"sunprefab", "moveablesphere", "clickablesphere", "
 # and models in. They load, so they are not "missing"; a lab that names one gets a
 # warning.
 HEADSET_ONLY_PREFABS = frozenset({"demobuttonprefab", "labobject"})
+# How the app spells its built-ins. Whether the headset loads one written in another
+# case has not been checked on a device, so a lab that does gets a warning.
+BUILTIN_SPELLING = {s.lower(): s for s in (
+    "SunPrefab", "moveableSphere", "clickableSphere", "tinySphere", "textPrefab",
+    "robotIdle", "demoPrefab")}
+# The empty container the headset builds shapes and models in: a lab that names it
+# gets an object with nothing to see, so it counts as missing.
+HEADSET_CONTAINER = "labobject"
 # The shapes the headset builds itself (its LabShapes): no file is shipped. Each fits
 # a 1 m cube at scale 1. The headset matches these ignoring case; a bundle writes
 # them exactly.
@@ -335,7 +343,8 @@ def inspect_glb(data: bytes) -> tuple[dict | None, list[str]]:
         value = doc.get(key)
         return value if isinstance(value, list) else []
 
-    for ext in sorted(set(items("extensionsRequired")) - ALLOWED_REQUIRED_EXTENSIONS):
+    required = {e for e in items("extensionsRequired") if isinstance(e, str)}
+    for ext in sorted(required - ALLOWED_REQUIRED_EXTENSIONS):
         problems.append(f"requires the glTF extension {ext}, which the headset can't read")
     for b, buffer in enumerate(items("buffers")):
         if isinstance(buffer, dict) and "uri" in buffer:
@@ -343,9 +352,12 @@ def inspect_glb(data: bytes) -> tuple[dict | None, list[str]]:
     accessors, views = items("accessors"), items("bufferViews")
 
     def count(index):
+        # Only a real index: -1 would silently read the last accessor
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(accessors):
+            return 0
         try:
             return int(accessors[index]["count"])
-        except (IndexError, KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             return 0
 
     mesh_triangles = []
@@ -355,8 +367,9 @@ def inspect_glb(data: bytes) -> tuple[dict | None, list[str]]:
         for prim in prims if isinstance(prims, list) else []:
             if not isinstance(prim, dict):
                 continue
+            attributes = prim.get("attributes")
             n = count(prim["indices"]) if "indices" in prim else count(
-                (prim.get("attributes") or {}).get("POSITION", -1))
+                attributes.get("POSITION") if isinstance(attributes, dict) else None)
             mode = prim.get("mode", 4)
             total += n // 3 if mode == 4 else max(n - 2, 0) if mode in (5, 6) else 0
         mesh_triangles.append(total)
@@ -386,7 +399,7 @@ def inspect_glb(data: bytes) -> tuple[dict | None, list[str]]:
                 view = views[image["bufferView"]]
                 start = int(view.get("byteOffset", 0))
                 raw = binary[start:start + int(view["byteLength"])]
-            except (IndexError, KeyError, TypeError, ValueError):
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
                 raw = None
         size = image_size(raw) if raw else None
         if size is None:
@@ -576,10 +589,16 @@ def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[st
         if name.lower() in lower_primitives and name not in PRIMITIVES:
             miss(f"prefab {name!r} must be written {lower_primitives[name.lower()]!r} "
                  f"(a shape's name is exact), used by {_uses(found)}")
+        elif name.lower() == HEADSET_CONTAINER and name not in models:
+            miss(f"prefab {name!r} is the headset's own empty container (it builds shapes "
+                 f"and models in it), so the object would show nothing; used by {_uses(found)}")
         elif name.lower() in HEADSET_ONLY_PREFABS and name not in models:
-            warn(f"prefab {name!r} is the headset's own (its nav button, or the empty "
-                 f"container it builds shapes and models in), not for labs; "
-                 f"used by {_uses(found)}")
+            warn(f"prefab {name!r} is the headset's own nav button, which it adds to "
+                 f"every module itself; used by {_uses(found)}")
+        elif (name.lower() in BUILTIN_SPELLING and name != BUILTIN_SPELLING[name.lower()]
+              and name not in models):
+            warn(f"prefab {name!r} is spelled {BUILTIN_SPELLING[name.lower()]!r} in the app; "
+                 f"whether the headset loads another case is not checked, used by {_uses(found)}")
         elif provided_prefab(name) and name not in models:
             absent("prefab", name, lower_models, MODEL_DIR, "glb", found)
     for name, found in texture_refs.items():
@@ -590,21 +609,40 @@ def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[st
     for stem in sorted(textures - set(texture_refs)):
         warn(f"{TEXTURE_DIR}/{stem}.jpg is not used by any object")
 
-    # Budget per module (each object counted), and colors with nothing to paint.
+    # Budget per module (each object counted), and colors or textures with nothing
+    # to paint: on the object itself or in a clip change that targets it.
     modules = lab.get("modules") if isinstance(lab, dict) else None
     for m, module in enumerate(modules if isinstance(modules, list) else [], 1):
         objects = module.get("objects") if isinstance(module, dict) else None
         total = 0
+        untintable: dict[str, str] = {}   # object name -> its model, when it has no tint material
         for obj in objects if isinstance(objects, list) else []:
             prefab = obj.get("prefab") if isinstance(obj, dict) else None
             info = models.get(prefab) if isinstance(prefab, str) else None
             if info is None:
                 continue
             total += info["triangles"]
-            if obj.get("color") is not None and TINT_MATERIAL not in info["materials"]:
-                warn(f"object {obj.get('name')!r} (module {m}) sets a color, but "
-                     f"{MODEL_DIR}/{obj['prefab']}.glb has no {TINT_MATERIAL!r} material "
-                     "for it to paint")
+            if TINT_MATERIAL in info["materials"]:
+                continue
+            if isinstance(obj.get("name"), str):
+                untintable[obj["name"]] = prefab
+            for key in ("color", "texture"):
+                if obj.get(key) is not None:
+                    warn(f"object {obj.get('name')!r} (module {m}) sets a {key}, but "
+                         f"{MODEL_DIR}/{prefab}.glb has no {TINT_MATERIAL!r} material "
+                         "for it to paint")
+        clips = module.get("clips") if isinstance(module, dict) else None
+        for c, clip in enumerate(clips if isinstance(clips, list) else [], 1):
+            changes = clip.get("changes") if isinstance(clip, dict) else None
+            for change in changes if isinstance(changes, list) else []:
+                target = change.get("target") if isinstance(change, dict) else None
+                if not isinstance(target, str) or target not in untintable:
+                    continue
+                for key in ("color", "texture"):
+                    if change.get(key) is not None:
+                        warn(f"clip {c} (module {m}) sets a {key} on {target!r}, but "
+                             f"{MODEL_DIR}/{untintable[target]}.glb has no {TINT_MATERIAL!r} "
+                             "material for it to paint")
         if total > MAX_MODULE_TRIANGLES:
             warn(f"module {m} shows {total} triangles of provided models, "
                  f"over {MAX_MODULE_TRIANGLES}")

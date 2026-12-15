@@ -27,6 +27,7 @@ import math
 import shutil
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -298,8 +299,8 @@ def build_bundle(out: Path, library_path=None, placeholder: bool = False) -> Pat
     models = folder / bundle.MODEL_DIR
     models.mkdir()
 
-    work = out / "work"
-    shutil.copyfile(build_dna(work / "dna"), models / f"{DNA_MODEL}.glb")
+    with tempfile.TemporaryDirectory() as work:
+        shutil.copyfile(build_dna(Path(work) / "dna"), models / f"{DNA_MODEL}.glb")
     build_arrow(models / f"{ARROW_MODEL}.glb")
     shutil.copyfile(texture, folder / bundle.TEXTURE_DIR / f"{TEXTURE}.jpg")
     for clip in lab["modules"][0]["clips"]:
@@ -307,7 +308,6 @@ def build_bundle(out: Path, library_path=None, placeholder: bool = False) -> Pat
     (folder / bundle.CREDITS_FILE).write_text(
         credits_block(f"{bundle.TEXTURE_DIR}/{TEXTURE}.jpg", entry), encoding="utf-8")
     (folder / names.json_file).write_text(json.dumps(lab, indent=2) + "\n", encoding="utf-8")
-    shutil.rmtree(work, ignore_errors=True)
     return bundle.zip_bundle(folder)
 
 

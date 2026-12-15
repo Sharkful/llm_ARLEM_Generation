@@ -366,8 +366,9 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   headset yet**. Also open: budgets measured on a device, what a click does, text size. For
   #109 this means arrow, cone, dome, grid and panel are named as headset shapes, and
   only the thin ring is still a provided model (the contract has the table).
-  `demoButtonPrefab` and `labObject` (the headset's own) are in `HEADSET_ONLY_PREFABS`: in
-  the app, warned when a lab names them.
+  `demoButtonPrefab` (the headset's nav button) is warned when a lab names it;
+  `labObject` (its empty container) counts as missing; a built-in not in the app's spelling
+  (`BUILTIN_SPELLING`) is warned. Narration's bundled copy gets `normalize_colors()`.
 - **`Code/Provisioning/headset_test_bundle.py`** + **`HEADSET_TEST.md`**: a hand-built bundle
   (`FullTransmissionLab.zip`, the only folder the headset's test scene opens) with every
   shape the headset builds, two provided models (one with a `tint` material), a texture and mid-range

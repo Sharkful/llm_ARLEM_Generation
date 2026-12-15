@@ -234,14 +234,14 @@ general answer rather than a special route for each case:
 
 ## Simple shapes (#109)
 
-The headset instantiates **sphere, cube, plane, capsule, cylinder and quad** itself
-(Unity's built-in primitives) and applies the lab's `scale` and `color`, as it does
-for the built-in spheres today; no file is shipped for these. Shapes Unity lacks
-(arrow, ring or torus, cone, dome, grid, rounded panel) are provided once as models
-in the library and reused by every lab. A shape can also carry an image (a planet
-map on a sphere). The lab names a primitive `spherePrimitive`, `cubePrimitive`,
-`planePrimitive`, `capsulePrimitive`, `cylinderPrimitive` or `quadPrimitive`, each
-1 m in its largest dimension at scale 1 (`Code/HEADSET_CONTRACT.md`, #105).
+The headset builds **sphere, cube, plane, quad, cylinder, capsule, arrow, cone,
+torus, dome, grid and panel** itself and applies the lab's `scale` and `color`; no
+file is shipped for these. The lab names one `<shape>Primitive` (`spherePrimitive`,
+`arrowPrimitive`, ...), and each fits a 1 m cube at scale 1. The one shape still
+provided as a model in the library is a **thin ring** (an orbit line): the headset's
+torus has a thick tube that scaling can't thin. A shape can also carry an image (a
+planet map on a sphere). The names, sizes and directions are in
+`Code/HEADSET_CONTRACT.md` (#105), which decides.
 
 **Colliders:** a behaviour that needs a collider (for example `pointerReceiver`)
 sets one up when it is added, on the headset. A primitive uses its own mesh; a more
@@ -249,13 +249,13 @@ complicated model uses a sphere scaled to roughly the model's size (#105).
 
 ## Model convention
 
-Written down in `Code/HEADSET_CONTRACT.md` (#105), which `bundle.py validate` checks;
-items marked "to confirm" there wait on the headset importer. In short:
+Written down in `Code/HEADSET_CONTRACT.md` (#105), which `bundle.py validate` checks.
+In short:
 
 - **GLB** (glTF 2.0 binary), textures embedded.
 - +Y up, +Z forward, meters, pivot at the center of the bounding box.
 - Scaled so the largest dimension is **1.0**, so the lab's `scale` behaves as it
-  does on the built-in sphere (1 m across, to confirm).
+  does on the built-in sphere (1 m across).
 - Budgets for Quest 3: at most 50,000 triangles per model, 300,000 across the
   provided models in one module, and 2048 px per texture. Larger models are
   decimated; if that fails, the next candidate is used.
@@ -1035,8 +1035,7 @@ python "Code/Provisioning/provision_lab.py" --resume <run folder> [--overwrite]
   Quest3_CyberAR#40. Still to do: see it on a headset and measure the budgets on the
   device. Decided 2026-12-15: arrow, cone, dome, grid and panel are named as headset
   shapes, not shipped as models; only the thin ring stays a provided model (the
-  contract's "What this means for the simple shapes"; the shapes section above
-  predates that).
+  contract's "What this means for the simple shapes").
 - How a flagged behaviour is moved to a component (#116).
 - Default LLM model per step (#106), chosen from the current roster and recorded.
 

@@ -160,8 +160,9 @@ spawn through one generic container (`Resources/Prefabs/labObject`, networked
 `Resources/Networked/Prefabs/labObjectNetworked`), and each headset fills its
 copy with the same visual, built locally from the same `prefab` value. So **every
 headset in a session needs the same bundle**: a headset without the model file
-shows the placeholder. `labObject` is the headset's own name; `validate` warns
-when a lab names it, as it does for `demoButtonPrefab`.
+shows the placeholder. `labObject` is the headset's own name: a lab object that
+names it would be an empty container with nothing to see, so `validate` lists it as
+missing.
 
 ## Textures (`Textures/<texture>.jpg`)
 
@@ -189,7 +190,8 @@ instead (530 colors in 24 of the 92 wave-2 labs with colors). The headset reads 
 color as 0–1 when none of its values is above 1, and as 0–255 otherwise. That guess
 is wrong for a 0–255 color that is nearly black (`[1, 1, 1, 1]` shows as white), so
 the bundle doesn't rely on it: `validate` warns about a color with all four values
-at most 1, and the bundled copy is converted with `bundle.normalize_colors()`.
+at most 1, and narration converts the bundled copy with
+`bundle.normalize_colors()` (`narrate_lab.bundled_lab`).
 
 ## Credits (`CREDITS.txt`)
 
@@ -216,14 +218,16 @@ On top of the narration checks (NARRATION.md):
   2048 px; a texture that isn't a JPEG or is over 2048 px; a `CREDITS.txt` that
   isn't UTF-8.
 - **Missing** (`Report.missing`): a `prefab` that is no built-in or shape with no
-  `Models/<prefab>.glb`, a shape name in the wrong case, and a `texture` with no
+  `Models/<prefab>.glb`, a shape name in the wrong case, the headset's own `labObject`, and a `texture` with no
   `Textures/<texture>.jpg` (with a hint when a file differs only in case). The
   headset shows a placeholder, so these are errors only with `--complete`
   (`validate_bundle(..., complete=True)`), the check provisioning (#113) runs on its
   finished bundle. Narration bundles of labs no one has provisioned yet still pass.
 - **Warnings:** model or texture files no object uses; a module over 300,000
-  triangles of provided models; a `color` on a model with no `tint` material; 0–1
-  colors; a lab that names `demoButtonPrefab` or `labObject`.
+  triangles of provided models; a `color` or `texture` on a model with no `tint` material, on the object
+  or in a clip change; 0–1
+  colors; a lab that names `demoButtonPrefab`; a built-in prefab not written in the
+  app's own spelling (`sunPrefab` for `SunPrefab`).
 
 ```
 python "Code/Narration/bundle.py" validate <Name>Lab.zip

@@ -607,9 +607,34 @@ check(not any("demoButtonPrefab" in m for m in r.missing)
       "the headset's nav button prefab is in the app (not missing), but a lab using it is warned")
 r, _ = provided("prov_container", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
     prefab="labObject"))
-check(not any("labObject" in m for m in r.missing)
-      and any("labObject" in w and "headset's own" in w for w in r.warnings),
-      "the headset's empty container is warned the same way")
+check(any("labObject" in m and "empty container" in m for m in r.missing),
+      "the headset's empty container shows nothing, so a lab naming it has a missing model")
+r, _ = provided("prov_spelling", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
+    prefab="sunPrefab"))
+check(not any("sunPrefab" in m for m in r.missing)
+      and any("sunPrefab" in w and "'SunPrefab'" in w for w in r.warnings),
+      "a built-in not in the app's spelling is warned, with the app's spelling")
+def _clip_color(d):
+    objs = d["modules"][0]["objects"]
+    model = next(o for o in objs if o.get("prefab") == "heartPrefab")
+    d["modules"][0]["clips"][0].setdefault("changes", []).append(
+        {"target": model["name"], "color": [255, 0, 0, 255]})
+r, _ = provided("prov_clip_tint", edit=lambda f: (f / "Models" / "heartPrefab.glb").write_bytes(
+    glb(materials=["skin"])), lab_edit=_clip_color)
+check(any("clip 1" in w and "no 'tint' material" in w for w in r.warnings),
+      "a clip change that colors a model with no tint material is warned")
+def glb_json(doc) -> bytes:
+    """A GLB holding only this JSON."""
+    js = json.dumps(doc).encode()
+    js += b" " * (-len(js) % 4)
+    return b"glTF" + struct.pack("<II", 2, 20 + len(js)) + struct.pack("<II", len(js), 0x4E4F534A) + js
+info, problems = bundle.inspect_glb(glb_json({
+    "asset": {"version": "2.0"}, "extensionsRequired": [{"x": 1}], "bufferViews": [5],
+    "accessors": [{"count": 300000}], "images": [{"bufferView": 0}],
+    "meshes": [{"primitives": [{"attributes": ["bad"]}, {"attributes": {"NORMAL": 0}}]}]}))
+check(info is not None and info["triangles"] == 0
+      and any("image 0 is not a readable" in p for p in problems),
+      "a GLB with malformed JSON is reported, not a crash, and a part with no positions counts 0")
 r, _ = provided("prov_shapes", lab_edit=lambda d: d["modules"][0]["objects"][1].update(
     prefab="torusPrimitive"))
 check(not any("torusPrimitive" in m for m in r.missing),
