@@ -8,11 +8,14 @@ the zip's single top-level folder must have the zip's own name:
     <Name>Lab.zip
       <Name>Lab/
         Audios/<audioClip>.wav     24 kHz, 16-bit PCM, mono; one per narrated clip
-        Textures/
+        Models/<prefab>.glb        optional; provided models (#105)
+        Textures/<texture>.jpg     JPEG, 2048 px or less
         Videos/
+        CREDITS.txt                optional; credits for CC-BY assets (#105)
         <Lab_Name>.json            the lab, json_lab v2.0 format
 
-See NARRATION.md ("Resources zip") for the rules behind each check.
+Code/HEADSET_CONTRACT.md is the contract (what the headset loads and how);
+NARRATION.md ("Resources zip") has the rules behind the audio checks.
 
     python "Code/Narration/bundle.py" names    <lab.json> [--bundle-name NAME]
     python "Code/Narration/bundle.py" zip      <bundle folder> [--out ZIP]
@@ -24,10 +27,12 @@ See NARRATION.md ("Resources zip") for the rules behind each check.
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 import os
 import re
+import struct
 import sys
 import tempfile
 import wave
@@ -43,6 +48,25 @@ AUDIO_DIR = "Audios"
 TEXTURE_DIR = "Textures"
 VIDEO_DIR = "Videos"
 SUBDIRS = (AUDIO_DIR, TEXTURE_DIR, VIDEO_DIR)
+MODEL_DIR = "Models"           # optional: only bundles with provided models have it
+CREDITS_FILE = "CREDITS.txt"   # optional; not .json, since the headset opens the first .json
+
+# Headset contract (#105, Code/HEADSET_CONTRACT.md).
+# The moon-lab prefabs built into the app, compared ignoring case (Unity's
+# Resources.Load does); kept equal to lab_metrics.KNOWN_PREFABS by the
+# provisioning smoke test. demoPrefab is the module's own system object.
+BUILTIN_PREFABS = frozenset({"sunprefab", "moveablesphere", "clickablesphere", "tinysphere",
+                             "textprefab", "robotidle", "demoprefab"})
+# Unity's built-in primitives, which the headset makes itself: no file is shipped.
+PRIMITIVES = ("spherePrimitive", "cubePrimitive", "planePrimitive",
+              "capsulePrimitive", "cylinderPrimitive", "quadPrimitive")
+MAX_MODEL_TRIANGLES = 50_000      # per model file (= library.MAX_MODEL_TRIANGLES)
+MAX_MODULE_TRIANGLES = 300_000    # provided models in one module, every object counted
+MAX_TEXTURE_SIDE = 2048           # px, textures and images inside a GLB
+# glTF extensions a GLB may *require*: what glTFast reads without extra packages.
+ALLOWED_REQUIRED_EXTENSIONS = frozenset({"KHR_materials_unlit", "KHR_texture_transform",
+                                         "KHR_mesh_quantization"})
+TINT_MATERIAL = "tint"            # the material a lab's color paints; others keep theirs
 
 # The one audio format the bundle carries. Both cloud providers return this
 # natively, so nothing is resampled or lossy-encoded.
@@ -177,6 +201,193 @@ def sound_effect_refs(lab: dict) -> list[str]:
     return found
 
 
+def asset_refs(lab) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """``(prefabs, textures)``: every ``SceneObject.prefab`` and ``.texture`` value,
+    exactly as written, each with the ``(module, object name)`` uses in order.
+    Clip changes can't set either, so module objects are the only place."""
+    prefabs: dict[str, list[tuple[int, str]]] = {}
+    textures: dict[str, list[tuple[int, str]]] = {}
+    modules = lab.get("modules") if isinstance(lab, dict) else None
+    for m, module in enumerate(modules if isinstance(modules, list) else [], 1):
+        objects = module.get("objects") if isinstance(module, dict) else None
+        for obj in objects if isinstance(objects, list) else []:
+            if not isinstance(obj, dict):
+                continue
+            name = obj.get("name") if isinstance(obj.get("name"), str) else "?"
+            for key, found in (("prefab", prefabs), ("texture", textures)):
+                value = obj.get(key)
+                if isinstance(value, str) and value != "":
+                    found.setdefault(value, []).append((m, name))
+    return prefabs, textures
+
+
+def provided_prefab(name: str) -> bool:
+    """True when a ``prefab`` value has to come from ``Models/``: not a built-in
+    (ignoring case, as Unity's Resources.Load does) and not a primitive."""
+    return name.lower() not in BUILTIN_PREFABS and name not in PRIMITIVES
+
+
+def _colors(lab):
+    """Every ``color`` / ``childColor`` list in the lab, wherever it appears."""
+    if isinstance(lab, dict):
+        for key, value in lab.items():
+            if key in ("color", "childColor") and isinstance(value, list):
+                yield value
+            else:
+                yield from _colors(value)
+    elif isinstance(lab, list):
+        for value in lab:
+            yield from _colors(value)
+
+
+def unit_range_color(color) -> bool:
+    """A color written on a 0-1 scale instead of the schema's 0-255: four numbers,
+    none above 1. Read as 0-255 that would be black and all but invisible (alpha
+    at most 1 of 255), which nobody means, so this reading is never ambiguous in
+    practice."""
+    return (len(color) == 4
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in color)
+            and all(0 <= v <= 1 for v in color))
+
+
+def normalize_colors(lab) -> int:
+    """Rewrite 0-1 colors (``unit_range_color``) to 0-255 in place, rounding to
+    whole numbers. Returns how many changed. For the bundled copy of a lab only."""
+    changed = 0
+    for color in _colors(lab):
+        if unit_range_color(color):
+            color[:] = [round(v * 255) for v in color]
+            changed += 1
+    return changed
+
+
+def image_size(data: bytes) -> tuple[str, int, int] | None:
+    """``(kind, width, height)`` of a PNG or JPEG from its header, else None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        w, h = struct.unpack(">II", data[16:24])
+        return "png", w, h
+    if data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            return None
+        marker = data[i + 1]
+        if marker == 0xFF:          # fill byte
+            i += 1
+            continue
+        i += 2
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:   # markers with no length
+            continue
+        (seg,) = struct.unpack(">H", data[i:i + 2])
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) and i + 7 <= len(data):
+            h, w = struct.unpack(">HH", data[i + 3:i + 7])
+            return "jpeg", w, h
+        i += seg
+    return None
+
+
+def inspect_glb(data: bytes) -> tuple[dict | None, list[str]]:
+    """Read a GLB's header, JSON and embedded images, without third-party code.
+
+    Returns ``(info, problems)``. ``info`` has ``triangles`` (every mesh counted
+    once per node that uses it), ``materials`` (names) and ``images``
+    (``(kind, width, height)``); it is None when the file can't be read at all.
+    Problems: not a glTF 2.0 binary, a required extension glTFast can't read
+    without extra packages, a file it points to outside itself, an image that
+    isn't PNG or JPEG or is over ``MAX_TEXTURE_SIDE``.
+    """
+    if len(data) < 20 or data[:4] != b"glTF":
+        return None, ["not a GLB (glTF binary) file"]
+    version, length = struct.unpack("<II", data[4:12])
+    if version != 2:
+        return None, [f"is glTF version {version}, not 2"]
+    if length > len(data):
+        return None, [f"is cut short ({len(data)} of {length} bytes)"]
+    chunks: dict[int, bytes] = {}
+    i = 12
+    while i + 8 <= length:
+        size, kind = struct.unpack("<II", data[i:i + 8])
+        chunks.setdefault(kind, data[i + 8:i + 8 + size])
+        i += 8 + size + (-size % 4)
+    try:
+        doc = json.loads(chunks[0x4E4F534A])
+        if not isinstance(doc, dict):
+            raise ValueError("not an object")
+    except (KeyError, ValueError, UnicodeDecodeError) as exc:
+        return None, [f"has no readable glTF JSON ({_describe(exc)})"]
+    binary = chunks.get(0x004E4942, b"")
+    problems: list[str] = []
+
+    def items(key):
+        value = doc.get(key)
+        return value if isinstance(value, list) else []
+
+    for ext in sorted(set(items("extensionsRequired")) - ALLOWED_REQUIRED_EXTENSIONS):
+        problems.append(f"requires the glTF extension {ext}, which the headset can't read")
+    for b, buffer in enumerate(items("buffers")):
+        if isinstance(buffer, dict) and "uri" in buffer:
+            problems.append(f"buffer {b} points to a file outside the GLB")
+    accessors, views = items("accessors"), items("bufferViews")
+
+    def count(index):
+        try:
+            return int(accessors[index]["count"])
+        except (IndexError, KeyError, TypeError, ValueError):
+            return 0
+
+    mesh_triangles = []
+    for mesh in items("meshes"):
+        total = 0
+        prims = mesh.get("primitives") if isinstance(mesh, dict) else None
+        for prim in prims if isinstance(prims, list) else []:
+            if not isinstance(prim, dict):
+                continue
+            n = count(prim["indices"]) if "indices" in prim else count(
+                (prim.get("attributes") or {}).get("POSITION", -1))
+            mode = prim.get("mode", 4)
+            total += n // 3 if mode == 4 else max(n - 2, 0) if mode in (5, 6) else 0
+        mesh_triangles.append(total)
+    uses = [0] * len(mesh_triangles)
+    for node in items("nodes"):
+        mesh = node.get("mesh") if isinstance(node, dict) else None
+        if isinstance(mesh, int) and 0 <= mesh < len(uses):
+            uses[mesh] += 1
+    triangles = sum(t * max(u, 1) for t, u in zip(mesh_triangles, uses))
+
+    images = []
+    for n, image in enumerate(items("images")):
+        if not isinstance(image, dict):
+            continue
+        raw = None
+        uri = image.get("uri")
+        if isinstance(uri, str):
+            if not uri.startswith("data:"):
+                problems.append(f"image {n} points to a file outside the GLB ({uri})")
+                continue
+            try:
+                raw = base64.b64decode(uri.split(",", 1)[1])
+            except (IndexError, ValueError):
+                raw = None
+        else:
+            try:
+                view = views[image["bufferView"]]
+                start = int(view.get("byteOffset", 0))
+                raw = binary[start:start + int(view["byteLength"])]
+            except (IndexError, KeyError, TypeError, ValueError):
+                raw = None
+        size = image_size(raw) if raw else None
+        if size is None:
+            problems.append(f"image {n} is not a readable PNG or JPEG")
+            continue
+        images.append(size)
+        if max(size[1], size[2]) > MAX_TEXTURE_SIDE:
+            problems.append(f"image {n} is {size[1]}x{size[2]}, over {MAX_TEXTURE_SIDE} px")
+    materials = [m.get("name") for m in items("materials") if isinstance(m, dict)]
+    return {"triangles": triangles, "materials": materials, "images": images}, problems
+
+
 # ── Building ──────────────────────────────────────────────────────────
 
 
@@ -256,10 +467,18 @@ class Report:
     path: str
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Models and textures the lab names that the bundle doesn't carry. The headset
+    # shows a placeholder for them, so they are not errors unless a complete
+    # bundle is required (provisioning's final check, ``validate --complete``).
+    missing: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.errors
+
+    @property
+    def complete(self) -> bool:
+        return not self.errors and not self.missing
 
 
 def _listing(path: Path) -> tuple[set[str], set[str], dict]:
@@ -320,7 +539,68 @@ def _check_wav(data: bytes) -> str | None:
     return None
 
 
-def validate_bundle(path: Path | str) -> Report:
+def _uses(found: list[tuple[int, str]]) -> str:
+    shown = ", ".join(f"{name!r} (module {m})" for m, name in found[:3])
+    return shown + (f" and {len(found) - 3} more" if len(found) > 3 else "")
+
+
+def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[str],
+                  report: Report) -> None:
+    """The lab's prefab, texture and color values against the bundle's files."""
+    miss, warn = report.missing.append, report.warnings.append
+    prefabs, texture_refs = asset_refs(lab)
+    lower_models = {s.lower(): s for s in models}
+    lower_textures = {s.lower(): s for s in textures}
+    lower_primitives = {p.lower(): p for p in PRIMITIVES}
+
+    def absent(kind, name, lower, folder, ext, found):
+        if not SAFE_NAME.match(name):
+            return miss(f"{kind} {name!r} is not a safe file name (letters, digits, '_' "
+                        f"and '-' only; no extension), used by {_uses(found)}")
+        hint = (f"; {folder}/{lower[name.lower()]}.{ext} differs only in case"
+                if name.lower() in lower else "")
+        miss(f"{kind} {name!r} has no {folder}/{name}.{ext}{hint}, used by {_uses(found)}")
+
+    for name, found in prefabs.items():
+        if name.lower() in lower_primitives and name not in PRIMITIVES:
+            miss(f"prefab {name!r} must be written {lower_primitives[name.lower()]!r} "
+                 f"(a primitive's name is exact), used by {_uses(found)}")
+        elif provided_prefab(name) and name not in models:
+            absent("prefab", name, lower_models, MODEL_DIR, "glb", found)
+    for name, found in texture_refs.items():
+        if name not in textures:
+            absent("texture", name, lower_textures, TEXTURE_DIR, "jpg", found)
+    for stem in sorted(set(models) - set(prefabs)):
+        warn(f"{MODEL_DIR}/{stem}.glb is not used by any object")
+    for stem in sorted(textures - set(texture_refs)):
+        warn(f"{TEXTURE_DIR}/{stem}.jpg is not used by any object")
+
+    # Budget per module (each object counted), and colors with nothing to paint.
+    modules = lab.get("modules") if isinstance(lab, dict) else None
+    for m, module in enumerate(modules if isinstance(modules, list) else [], 1):
+        objects = module.get("objects") if isinstance(module, dict) else None
+        total = 0
+        for obj in objects if isinstance(objects, list) else []:
+            prefab = obj.get("prefab") if isinstance(obj, dict) else None
+            info = models.get(prefab) if isinstance(prefab, str) else None
+            if info is None:
+                continue
+            total += info["triangles"]
+            if obj.get("color") is not None and TINT_MATERIAL not in info["materials"]:
+                warn(f"object {obj.get('name')!r} (module {m}) sets a color, but "
+                     f"{MODEL_DIR}/{obj['prefab']}.glb has no {TINT_MATERIAL!r} material "
+                     "for it to paint")
+        if total > MAX_MODULE_TRIANGLES:
+            warn(f"module {m} shows {total} triangles of provided models, "
+                 f"over {MAX_MODULE_TRIANGLES}")
+
+    unit = [c for c in _colors(lab) if unit_range_color(c)]
+    if unit:
+        warn(f"{json_name}: {len(unit)} color(s) are on a 0-1 scale, e.g. {unit[0]}; "
+             "the bundle carries 0-255 (bundle.normalize_colors converts them)")
+
+
+def validate_bundle(path: Path | str, complete: bool = False) -> Report:
     """Check a resources zip (or the folder it is built from) against the layout.
 
     Errors: a damaged zip, a wrong top-level folder, missing subfolders, not
@@ -330,6 +610,16 @@ def validate_bundle(path: Path | str) -> Report:
     ``audioClip`` (exactly as written) with no matching ``Audios/<name>.wav``.
     Warnings: audio files no clip refers to, and sound effects
     (``audioClipSuccess``) with no file in Audios/.
+
+    Provided assets (#105, Code/HEADSET_CONTRACT.md): ``Models/`` holds flat,
+    lowercase ``.glb`` files that are readable glTF 2.0 binaries within the
+    budgets; ``Textures/`` flat, lowercase ``.jpg`` JPEGs of 2048 px or less;
+    ``CREDITS.txt`` is UTF-8 text. A ``prefab`` that isn't a built-in or a
+    primitive with no ``Models/<prefab>.glb``, and a ``texture`` with no
+    ``Textures/<texture>.jpg``, go in ``Report.missing`` (errors when
+    ``complete``). Warnings: model or texture files the lab doesn't use, a
+    module whose provided models are over ``MAX_MODULE_TRIANGLES``, a model
+    whose ``color`` has no ``tint`` material to paint, and 0-1 colors.
     """
     report = Report(str(path))
     # abspath, not resolve(): '.' and '..' still give the real name, and a
@@ -384,11 +674,20 @@ def validate_bundle(path: Path | str) -> Report:
     for f in top_files:
         if f in jsons:
             continue
+        if f == f"{root}/{CREDITS_FILE}":
+            data = read(f)
+            if data is not None:
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError:
+                    err(f"{f} is not UTF-8 text")
+            continue
         if f.lower().endswith(".json"):
             err(f"unexpected file {f} (the lab JSON's extension must be lowercase .json)")
         else:
             err(f"unexpected file {f} (only the lab JSON belongs at the top)")
-    extra_dirs = sorted(d for d in dirs if d.count("/") == 1 and d.split("/")[1] not in SUBDIRS)
+    extra_dirs = sorted(d for d in dirs if d.count("/") == 1
+                        and d.split("/")[1] not in SUBDIRS + (MODEL_DIR,))
     for d in extra_dirs:
         err(f"unexpected folder {d}/")
     if len(jsons) != 1:
@@ -418,6 +717,45 @@ def validate_bundle(path: Path | str) -> Report:
     for d in sorted(dirs):
         if d.startswith(audio_prefix):
             err(f"{d}/: Audios/ must be flat (no subfolders)")
+
+    # Models/ and Textures/: flat, one lowercase extension each, readable, in budget.
+    models: dict[str, dict] = {}     # file stem -> inspect_glb info
+    textures: set[str] = set()
+    for folder, ext, kept in ((MODEL_DIR, "glb", models), (TEXTURE_DIR, "jpg", textures)):
+        prefix = f"{root}/{folder}/"
+        for d in sorted(dirs):
+            if d.startswith(prefix):
+                err(f"{d}/: {folder}/ must be flat (no subfolders)")
+        for f in sorted(files):
+            if not f.startswith(prefix) or "/" in f[len(prefix):]:
+                continue
+            stem, dot, got = f[len(prefix):].rpartition(".")
+            if not dot or got != ext:
+                err(f"{f}: {folder}/ holds only .{ext} files (lowercase extension)")
+                continue
+            if not SAFE_NAME.match(stem):
+                err(f"{f}: file name must use only letters, digits, '_' and '-'")
+                continue
+            data = read(f)
+            if data is None:
+                continue
+            if folder == MODEL_DIR:
+                info, problems = inspect_glb(data)
+                for problem in problems:
+                    err(f"{f} {problem}")
+                if info is None:
+                    continue
+                if info["triangles"] > MAX_MODEL_TRIANGLES:
+                    err(f"{f} has {info['triangles']} triangles, over {MAX_MODEL_TRIANGLES}")
+                kept[stem] = info
+            else:
+                size = image_size(data)
+                if size is None or size[0] != "jpeg":
+                    err(f"{f} is not a JPEG")
+                    continue
+                if max(size[1], size[2]) > MAX_TEXTURE_SIDE:
+                    err(f"{f} is {size[1]}x{size[2]}, over {MAX_TEXTURE_SIDE} px")
+                kept.add(stem)
 
     if len(jsons) != 1:
         return report
@@ -449,6 +787,10 @@ def validate_bundle(path: Path | str) -> Report:
                 "(letters, digits, '_' and '-' only; no spaces or extension)")
         elif name not in wav_names:
             err(f"clip audioClip {name!r} has no {AUDIO_DIR}/{name}.wav")
+    _check_assets(lab, jsons[0], models, textures, report)
+    if complete:
+        report.errors.extend(f"missing: {m}" for m in report.missing)
+
     effects = sound_effect_refs(lab)
     for name in sorted(wav_names - set(refs) - set(effects)):
         warn(f"{AUDIO_DIR}/{name}.wav is not used by any clip")
@@ -468,6 +810,11 @@ def _print_report(r: Report) -> None:
         print(f"  error:   {e}")
     for w in r.warnings:
         print(f"  warning: {w}")
+    if r.missing and not any(e.startswith("missing: ") for e in r.errors):
+        print(f"  {len(r.missing)} model(s)/texture(s) not in the bundle "
+              "(the headset shows a placeholder; --complete makes these errors):")
+        for m in r.missing:
+            print(f"  missing: {m}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -484,6 +831,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_val = sub.add_parser("validate", help="check zips or bundle folders against the layout")
     p_val.add_argument("paths", type=Path, nargs="+")
+    p_val.add_argument("--complete", action="store_true",
+                       help="every model and texture the lab names must be in the bundle")
 
     args = ap.parse_args(argv)
     try:
@@ -499,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    reports = [validate_bundle(p) for p in args.paths]
+    reports = [validate_bundle(p, complete=args.complete) for p in args.paths]
     for r in reports:
         _print_report(r)
     return 0 if all(r.ok for r in reports) else 1

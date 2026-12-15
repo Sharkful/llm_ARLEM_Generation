@@ -98,7 +98,7 @@ python "Code/Narration/spoken_rules.py" terms "Artifacts/Data/Benchmark/Outputs"
 python "Code/Narration/narrate_lab.py" "<lab>_output.json" --provider gemini --spoken-form llm --text-only   # spoken text only, no audio; --resume narrates it
 python "Code/Narration/compare_runs.py" "Artifacts/Data/Narration/<run group>"   # modes side by side: cost, time, changed clips
 python "Code/Narration/narrate_lab.py" --resume "Artifacts/Data/Narration/testing/<run name>"
-python "Code/Narration/bundle.py" validate "<Name>Lab.zip"
+python "Code/Narration/bundle.py" validate "<Name>Lab.zip"   # --complete: every model/texture the lab names must be in it
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
@@ -349,6 +349,16 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   Names come from `labId` (`bundle_names()`; `--bundle-name` overrides). It also builds
   reproducible zips (`zip_bundle()`) and validates zips or folders
   (`validate_bundle()`, `bundle.py validate`).
+- **`Code/HEADSET_CONTRACT.md`** (#105): what the zip carries for the headset, shared with
+  provisioning. `Models/<prefab>.glb` (glTF 2.0, self-contained, no Draco/meshopt/KTX2,
+  +Y up, centered, largest side 1, at most 50,000 triangles, 300,000 per module), primitive
+  names (`cubePrimitive` etc., exact case; no file), `Textures/<texture>.jpg` (every texture,
+  JPEG, at most 2048 px), `CREDITS.txt`, colors 0-255 (`normalize_colors()`; 24 wave-2 labs
+  write 0-1), and the lab's `color` painting only materials named `tint`. `validate` checks
+  it with stdlib header parsing (`inspect_glb()`, `image_size()`); models and textures the
+  lab names but the bundle lacks go in `Report.missing`, errors only with `complete=True` /
+  `--complete`, so narration-only bundles still pass. Items marked "to confirm" wait on the
+  headset importer (Quest3_CyberAR#39).
 - **`narrate_lab.py`** (#93): the CLI. It plans clip names (generated from `clipName`,
   prefixed `m{module:02d}_` only when it repeats; sanitized, deduplicated, shared,
   dropped; compared ignoring case; applied to the bundled copy only), synthesizes one

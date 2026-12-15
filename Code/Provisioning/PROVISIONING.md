@@ -239,8 +239,9 @@ The headset instantiates **sphere, cube, plane, capsule, cylinder and quad** its
 for the built-in spheres today; no file is shipped for these. Shapes Unity lacks
 (arrow, ring or torus, cone, dome, grid, rounded panel) are provided once as models
 in the library and reused by every lab. A shape can also carry an image (a planet
-map on a sphere). How the lab names a primitive is part of the headset contract
-(#105).
+map on a sphere). The lab names a primitive `spherePrimitive`, `cubePrimitive`,
+`planePrimitive`, `capsulePrimitive`, `cylinderPrimitive` or `quadPrimitive`, each
+1 m in its largest dimension at scale 1 (`Code/HEADSET_CONTRACT.md`, #105).
 
 **Colliders:** a behaviour that needs a collider (for example `pointerReceiver`)
 sets one up when it is added, on the headset. A primitive uses its own mesh; a more
@@ -248,16 +249,21 @@ complicated model uses a sphere scaled to roughly the model's size (#105).
 
 ## Model convention
 
-Starting proposal, to be confirmed with the headset importer in #105:
+Written down in `Code/HEADSET_CONTRACT.md` (#105), which `bundle.py validate` checks;
+items marked "to confirm" there wait on the headset importer. In short:
 
 - **GLB** (glTF 2.0 binary), textures embedded.
 - +Y up, +Z forward, meters, pivot at the center of the bounding box.
 - Scaled so the largest dimension is **1.0**, so the lab's `scale` behaves as it
-  does on the built-in sphere (its size to be confirmed).
-- Budgets for Quest 3: at most 50,000 triangles per model and 2048 px per texture
-  (proposal; set in #105). Larger models are decimated; if that fails, the next
-  candidate is used.
-- Materials: glTF PBR metallic-roughness, one material per colored part.
+  does on the built-in sphere (1 m across, to confirm).
+- Budgets for Quest 3: at most 50,000 triangles per model, 300,000 across the
+  provided models in one module, and 2048 px per texture. Larger models are
+  decimated; if that fails, the next candidate is used.
+- No required extension beyond `KHR_materials_unlit`, `KHR_texture_transform` and
+  `KHR_mesh_quantization` (no Draco, meshopt or KTX2).
+- Materials: glTF PBR metallic-roughness, one material per colored part. The lab's
+  `color` paints only materials named `tint`; others keep their colors, so a shape
+  meant to take the lab's color (#109) has one `tint` material.
 
 Textures are written as **JPG** (the headset loads JPG today), 2048 px or less on
 the long side, sRGB.
@@ -872,9 +878,11 @@ A copy of the input lab. The original is never edited. In the copy:
 - UI-like objects are rewritten as above.
 - The result must validate as a json_lab `Lab`.
 
-How the headset tells a provided model from a built-in is settled in #105
-(proposal: a `prefab` with a matching `Models/<prefab>.glb` is loaded from the
-file; anything else is a built-in).
+- Colors are 0-255 (`bundle.normalize_colors()` converts 0-1 colors).
+
+The headset looks a `prefab` up in `Models/<prefab>.glb`, then the primitive
+names, then its built-in prefabs, else shows a gray placeholder cube
+(`Code/HEADSET_CONTRACT.md`, #105).
 
 ### Resources zip
 
@@ -882,11 +890,12 @@ The zip from #92 gains:
 
 - `Models/<name>.glb`, one per provided model used by the lab
 - `Textures/<name>.jpg`, one per provided texture
-- a credits file at the bundle root listing every CC-BY asset (title, author,
-  source URL, license, changes made); its name and format are set in #105
+- `CREDITS.txt` at the bundle root listing every CC-BY asset (title, author,
+  source URL, license, changes made), in the format in `Code/HEADSET_CONTRACT.md`
 
-`bundle.py validate` checks that every non-built-in `prefab` and every `texture`
-in the bundled lab has its file (#105). Narration and provisioning can run in
+`bundle.py validate --complete` checks that every `prefab` that is neither a
+built-in nor a primitive, and every `texture`, in the bundled lab has its file
+(#105); every texture ships, the moon-lab maps included. Narration and provisioning can run in
 either order on the same bundle.
 
 ### `provisioning_manifest.json`
@@ -1022,12 +1031,10 @@ python "Code/Provisioning/provision_lab.py" --resume <run folder> [--overwrite]
 
 ## Open questions (settled in the listed issue)
 
-- How the headset tells a provided model from a built-in, the built-in sphere's
-  size, budgets, and the credits file's name (#105).
-- How the importer applies a lab's `color` to a model with several materials:
-  tint all, tint none, or tint only uncolored parts (#105).
-- How the lab names a headset primitive (sphere, cube, plane, capsule, cylinder,
-  quad) (#105).
+- The headset contract's items still to confirm with the importer's author:
+  primitive names and sizes, the built-in sphere's size, budgets on the device, the
+  `tint` rule, colors divided by 255, the networked container
+  (`Code/HEADSET_CONTRACT.md`, #105).
 - How a flagged behaviour is moved to a component (#116).
 - Default LLM model per step (#106), chosen from the current roster and recorded.
 

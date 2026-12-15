@@ -182,6 +182,12 @@ def part1() -> None:
     builtin_textures = {lib.name_key(e.name) for e in seed.entries if e.builtin and e.kind == "texture"}
     check(builtin_models == KNOWN_PREFABS, "built-in models == lab_metrics.KNOWN_PREFABS")
     check(builtin_textures == KNOWN_TEXTURES, "built-in textures == lab_metrics.KNOWN_TEXTURES")
+    sys.path.insert(0, str(ROOT / "Code" / "Narration"))
+    import bundle as headset_bundle
+    check(headset_bundle.BUILTIN_PREFABS == KNOWN_PREFABS
+          and headset_bundle.MAX_MODEL_TRIANGLES == lib.MAX_MODEL_TRIANGLES
+          and headset_bundle.MAX_TEXTURE_SIDE == lib.MAX_TEXTURE_SIDE,
+          "the bundle validator's built-ins and budgets match the library's (#105)")
     registry_src = (ROOT / "Code" / "Hierarchical" / "registry.py").read_text(encoding="utf-8")
     exact = {e.name for e in seed.entries if e.builtin}
     check(all(f'"{n}"' in registry_src for n in exact - {"demoPrefab"}),
