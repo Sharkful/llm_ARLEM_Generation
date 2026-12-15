@@ -278,6 +278,7 @@ class LabAssetPlan(BaseModel):
                     problems.append(f"{name!r}: {a.route} has no option {', '.join(map(repr, unknown))} "
                                     f"(its options: {offered})")
             if a.route == "shape":
+                a.shape = (a.shape or "").strip().lower() or None
                 if a.shape not in shapes.SHAPES:
                     problems.append(f"{name!r}: route shape needs shape, one of {', '.join(shapes.SHAPES)} "
                                     f"(got {a.shape!r})")

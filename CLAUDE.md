@@ -492,7 +492,7 @@ not reused. Built so far:
   for its text: the lab's own text moved unchanged (clip-change text moves to the child), else
   one LLM call per lab (`PanelTexts`, `llm.TrackedLLM`), else the object's name (`--no-llm` or a
   failed call). Layout is by code (wrap, line height, a child scale that undoes the panel's; the
-  -Z face, or the top of a panel lying flat) and is a first try for headset testing (text size
+  -Z face, the top of a panel lying flat, or the -X face of a board thin in X; a label a later clip fills is sized for that text) and is a first try for headset testing (text size
   is the contract's open point). Nothing is
   written unless the copy is a valid `Lab` with no component lost. Other routes' objects are
   left for #113; a textured shape with no texture is listed in `images_pending`.

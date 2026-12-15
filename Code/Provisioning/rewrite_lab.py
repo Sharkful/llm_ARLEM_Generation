@@ -291,6 +291,12 @@ def _size(scale) -> list[float]:
     return [max(abs(float(v)), 1e-3) for v in (scale or [1, 1, 1])][:3]
 
 
+def _signed(scale) -> list[float]:
+    """``_size`` with the lab's signs: a child's scale and position divide by these, so
+    text under a mirrored panel (a negative scale) is not mirrored with it."""
+    return [-m if float(v) < 0 else m for v, m in zip((scale or [1, 1, 1])[:3], _size(scale))]
+
+
 def choose_panel(scale, choice: str = "auto") -> str:
     """The panel shape for a UI object. ``auto``: when the lab's scale is itself a
     board, bar or slab (clearly not uniform), a headset cube takes exactly that size;
@@ -304,9 +310,21 @@ def choose_panel(scale, choice: str = "auto") -> str:
 
 def text_face(scale, panel: str) -> str:
     """Which face of the panel carries the text: ``front`` (-Z, facing a student who
-    looks along +Z), or ``top`` when the lab laid the panel flat (thinnest in Y)."""
+    looks along +Z), ``top`` when the lab laid the panel flat (thinnest in Y), or
+    ``side`` (-X) when the board stands facing sideways (thinnest in X)."""
     sx, sy, sz = (a * b for a, b in zip(_size(scale), PANELS[panel]))
-    return "top" if sy < 0.5 * sz and sy < sx else "front"
+    if sy < 0.5 * sz and sy < sx:
+        return "top"
+    if sx < 0.5 * sz and sx < sy:
+        return "side"
+    return "front"
+
+
+def face_size(scale, panel: str) -> tuple[float, float]:
+    """(width, height) in meters of the face that carries the text."""
+    s, dims = _size(scale), PANELS[panel]
+    across, up = {"top": (0, 2), "side": (2, 1), "front": (0, 1)}[text_face(scale, panel)]
+    return s[across] * dims[across], s[up] * dims[up]
 
 
 def _wrap(text: str, width_chars: int) -> list[str]:
@@ -337,33 +355,48 @@ def fit_block(text: str, width: float, height: float, rewrap: bool) -> dict:
 
 
 def layout(blocks: list[dict], scale, panel: str) -> list[dict]:
-    """Place text blocks (top to bottom) on a panel. Each block: {text, share, rewrap}.
+    """Place text blocks (top to bottom) on a panel. Each block: {text, share, rewrap,
+    measure?}. ``measure``: (text, font size) pairs a later clip puts on this child; the
+    child is sized so the one needing the smallest scale still fits.
     Returns per block {text, position, scale, eulerAngles?, line_height, overflow}: the
     child object's local transform under the panel. The child's scale undoes the
     panel's (a child inherits it), so the text keeps its shape."""
-    s = _size(scale)
+    s, g = _size(scale), _signed(scale)
     dims = PANELS[panel]
     face = text_face(scale, panel)
-    across, up, out_axis = (0, 2, 1) if face == "top" else (0, 1, 2)
-    width, height = s[across] * dims[across], s[up] * dims[up]
+    out_axis = {"top": 1, "side": 0, "front": 2}[face]
+    width, height = face_size(scale, panel)
     area_w, area_h = width * (1 - 2 * MARGIN), height * (1 - 2 * MARGIN)
     total = sum(b["share"] for b in blocks) or 1.0
     placed, cursor = [], area_h / 2
     for b in blocks:
         region = area_h * b["share"] / total
+        font = b.get("font_size") or FONT_SIZE
         fit = fit_block(b["text"], area_w, region, b["rewrap"])
+        # The scale at which this font size gives that line height (72 pt is 1 m at scale 1).
+        world = fit["line_height"] / (font / POINTS_PER_METER)
+        if not b["text"].strip() and b.get("measure"):
+            world = None   # an empty label: only what the clips put on it sets its size
+        for later, later_font in b.get("measure") or []:
+            later_fit = fit_block(later, area_w, region, False)
+            later_world = later_fit["line_height"] / ((later_font or font) / POINTS_PER_METER)
+            if world is None or later_world < world:
+                world = later_world
+                fit = {**later_fit, "line_height": later_world * font / POINTS_PER_METER}
         center = cursor - region / 2
         cursor -= region
-        # The scale at which this font size gives that line height (72 pt is 1 m at scale 1).
-        world = fit["line_height"] / ((b.get("font_size") or FONT_SIZE) / POINTS_PER_METER)
         out_local = dims[out_axis] / 2 + TEXT_GAP / s[out_axis]
         if face == "top":   # lying flat: the text faces up, its top away from the student
-            position = [0.0, out_local, center / s[2]]
-            child_scale = [world / s[0], world / s[2], world / s[1]]
+            position = [0.0, out_local, center / g[2]]
+            child_scale = [world / g[0], world / g[2], world / g[1]]
             euler = [90, 0, 0]
+        elif face == "side":   # standing sideways: the text on the -X face, facing -X
+            position = [-out_local, center / g[1], 0.0]
+            child_scale = [world / g[2], world / g[1], world / g[0]]
+            euler = [0, 90, 0]
         else:
-            position = [0.0, center / s[1], -out_local]
-            child_scale = [world / s[0], world / s[1], world / s[2]]
+            position = [0.0, center / g[1], -out_local]
+            child_scale = [world / g[0], world / g[1], world / g[2]]
             euler = None
         placed.append({"text": "\n".join(fit["lines"]) if b["rewrap"] else b["text"], "position": [_r(v) for v in position],
                        "scale": [_r(v) for v in child_scale], "eulerAngles": euler,
@@ -396,12 +429,15 @@ def _ui_objects(lab: dict, decisions: dict, panel_choice: str) -> list[dict]:
     """Every UI-like object, with what the text call and the layout need."""
     out = []
     for m_index, module in enumerate(lab.get("modules", []), start=1):
-        clip_text: dict[str, int] = Counter()
+        clip_text: dict[str, list[dict]] = {}
+        clip_behaviour: dict[str, list[str]] = {}
         meanings: dict[str, list[str]] = {}
         for clip in module.get("clips") or []:
             for ch in clip.get("changes") or []:
                 target = ch.get("target", "")
-                clip_text[target] += sum(audit._is_text(c) for c in ch.get("components") or [])
+                clip_text.setdefault(target, []).extend(
+                    c for c in ch.get("components") or [] if audit._is_text(c))
+                clip_behaviour.setdefault(target, []).extend(audit._behaviours(ch.get("components")))
                 meanings.setdefault(target, []).append(clip.get("changeMeaning", ""))
         for obj in module.get("objects", []):
             d = decisions.get(("model", name_key(obj.get("prefab") or "")))
@@ -409,13 +445,15 @@ def _ui_objects(lab: dict, decisions: dict, panel_choice: str) -> list[dict]:
                 continue
             own = [c for c in obj.get("components") or [] if audit._is_text(c)]
             panel = choose_panel(obj.get("scale"), panel_choice)
-            face = text_face(obj.get("scale"), panel)
-            s, dims = _size(obj.get("scale")), PANELS[panel]
-            size = (s[0] * dims[0], s[2] * dims[2] if face == "top" else s[1] * dims[1])
+            size = face_size(obj.get("scale"), panel)
+            own_behaviours = audit._behaviours(obj.get("components"))
             out.append({"id": f"m{m_index}/{obj.get('name', '')}", "module": m_index, "object": obj,
                         "panel": panel, "size": size, "own_text": own,
-                        "clip_text": clip_text.get(obj.get("name", ""), 0),
-                        "behaviours": audit._behaviours(obj.get("components")),
+                        "clip_text": clip_text.get(obj.get("name", ""), []),
+                        "behaviours": own_behaviours,
+                        # as the audit counts them: a later clip can add the component
+                        "all_behaviours": audit._merge_behaviours(
+                            own_behaviours + clip_behaviour.get(obj.get("name", ""), [])),
                         "changes": [m for m in meanings.get(obj.get("name", ""), []) if m],
                         "description": d.get("description", ""),
                         "implied_behaviour": d.get("implied_behaviour")})
@@ -507,6 +545,10 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
                 source = "name"
                 title = audit.name_words(obj.get("name", "")) or audit.name_words(prefab)
                 blocks = [{"text": title.title(), "share": 1.0, "rewrap": True, "suffix": "Title"}]
+            if blocks and u["clip_text"]:
+                # Clip text goes to the last child: size it for the text it will carry.
+                blocks[-1]["measure"] = [(c.get("text") or "", c.get("fontSize")) for c in u["clip_text"]
+                                         if (c.get("text") or "").strip()]
             children = []
             for b, spot in zip(blocks, layout(blocks, obj.get("scale"), panel)):
                 comp = b.get("component")
@@ -531,11 +573,11 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
                            "text_source": source, "texts": children, "components_kept": u["behaviours"],
                            "color": obj.get("color")})
             count("model", prefab, d, obj.get("name", ""), to_prefab=None)
-            if d.get("implied_behaviour") and not u["behaviours"]:
+            if d.get("implied_behaviour") and not u["all_behaviours"]:
                 review.append({"name": prefab, "kind": "model", "route": "ui", "gap": "implied_behaviour",
                                "module": m_index, "object": obj.get("name", ""),
                                "reason": f"its name implies behaviour ({d['implied_behaviour']}), but the "
-                                         f"lab gives this object no component; the panel is provided "
+                                         f"lab gives this object no component in any clip; the panel is provided "
                                          f"without it"})
         module["objects"] = objects
         # Clip changes: the panel keeps its name, so they still reach it; only text
@@ -713,6 +755,13 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     if manifest.get("status") != "planned":
         return fail(f"the plan's status is {manifest.get('status')!r}, not 'planned': run "
                     f"provision_lab.py --dry-run (without --no-llm) first")
+    no_shape = [a["name"] for a in manifest.get("assets") or []
+                if a.get("status") == "planned" and (a.get("plan") or {}).get("route") == "shape"
+                and (a.get("plan") or {}).get("shape") not in shapes.SHAPES]
+    if no_shape:
+        return fail(f"the plan routes {len(no_shape)} asset(s) to shape without saying which shape "
+                    f"({', '.join(no_shape[:5])}{', ...' if len(no_shape) > 5 else ''}): it was made "
+                    f"before #109, so run provision_lab.py --dry-run again")
     run_dir = manifest_path.parent
     source = args.lab or (manifest.get("source") or {}).get("input")
     if not source:
@@ -761,6 +810,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     out_path = out_dir / lab_path.name
     if not check_problems:
         library.write_json_atomic(out_path, new)
+    else:   # an earlier run's copy must not pass for this one's
+        out_path.unlink(missing_ok=True)
     preview = None
     if not args.no_preview and draw_preview(record, run_dir / "preview" / "ui_panels.png"):
         preview = "preview/ui_panels.png"

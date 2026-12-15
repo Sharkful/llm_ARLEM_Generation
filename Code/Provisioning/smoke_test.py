@@ -3715,6 +3715,44 @@ def part11(tmp: Path) -> None:
           and not (other / "rewrite_results.json").exists(),
           "CLI: no manifest, a plan that isn't planned, another lab, an unknown model -> exit 2")
 
+    # Review fixes: clip text sizes its label, sideways boards, mirrored panels, clip-added components
+    long_text = "x" * 120
+    fix_lab = {"labId": "fix", "modules": [{"moduleName": "m", "objects": [
+        {"prefab": "infoBoardPrefab", "name": "late", "scale": [1.2, 0.6, 0.05]},
+        {"prefab": "infoBoardPrefab", "name": "sideways", "scale": [0.05, 1, 1.5]},
+        {"prefab": "infoBoardPrefab", "name": "mirrored", "scale": [-1, 0.5, 0.05]}],
+        "clips": [{"clipName": "c", "changes": [
+            {"target": "late", "components": [{"componentType": "textMeshPro", "text": long_text, "fontSize": 40},
+                                              {"componentType": "pointerReceiver"}]}]}]}]}
+    fix_dec = {("model", "infoboardprefab"): {"how": "ui", "description": "a board", "implied_behaviour": "press it"}}
+    fixed, fix_rec = rewrite_lab.rewrite(fix_lab, fix_dec, {}, no_text=True)
+    kids = {o["parent"]: o for o in fixed["modules"][0]["objects"] if o.get("parent")}
+    late_width = kids["late"]["scale"][0] * 1.2 * (40 / 72) * rewrite_lab.CHAR_WIDTH * len(long_text)
+    check(late_width <= 1.2 and fixed["modules"][0]["clips"][0]["changes"][-1]["target"] == kids["late"]["name"],
+          "rewrite: a label a later clip fills is sized for that clip's text")
+    check(rewrite_lab.text_face([0.05, 1, 1.5], "cube") == "side" and kids["sideways"]["eulerAngles"] == [0, 90, 0]
+          and kids["sideways"]["position"][0] < -0.5
+          and rewrite_lab.face_size([0.05, 1, 1.5], "cube") == (1.5, 1.0),
+          "rewrite: a board thin in X carries its text on its wide -X face")
+    check(kids["mirrored"]["scale"][0] < 0 < kids["mirrored"]["scale"][1],
+          "rewrite: text under a mirrored panel is not mirrored with it")
+    check({i["object"] for i in fix_rec["review_items"]} == {"sideways", "mirrored"},
+          "rewrite: a component a later clip adds is not an implied-behaviour gap")
+    old_dir = tmp / "old_plan"
+    old_dir.mkdir()
+    (old_dir / "provisioning_manifest.json").write_text(json.dumps({
+        "tool": "provision_lab", "status": "planned", "source": {"input": "x.json", "labId": "x"},
+        "assets": [{"name": "orbitPrefab", "kind": "model", "status": "planned", "plan": {"route": "shape"}}]}))
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        code = rewrite_lab.main([str(old_dir), "--no-llm"])
+    check(code == 2 and "without saying which shape" in err.getvalue(),
+          "CLI: a plan from before #109 (a shape route with no shape) -> exit 2, redo the dry run")
+    wrong = lib.SeedEntry(asset_id="shape_ring", kind="model", name="thinRing", description="d",
+                          build=lib.SeedBuild(shape="ring"))
+    res_wrong = lib._seed_built(lib.LocalFolderStore(tmp / "wrong_name_lib", create=True), wrong, lambda *_: None)
+    check(res_wrong.status == "failed" and "shapes.py calls it" in res_wrong.detail,
+          "seed: a built entry named differently from shapes.py is refused")
+
     # Every wave-2 lab, with a plan made by rule (names that say panel, arrow, ring, ...)
     ui_words = re.compile(r"panel|board|slider|button|card|readout|label|menu|legend")
     shape_words = (("arrow", "arrow"), ("vector", "arrow"), ("ring", "ring"), ("orbit", "ring"),

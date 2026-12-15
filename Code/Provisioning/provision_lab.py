@@ -259,7 +259,8 @@ def build_manifest(input_path: Path, lab: dict, metrics: Optional[dict], known: 
             continue
         own = a["plan"]
         target = by_key.get((a["kind"], library.name_key(own["same_as"]))) if own.get("same_as") else None
-        p = own if own["route"] == "ui" else (target or {}).get("plan") or {}
+        # A merged asset is provided as its target, so the target's plan decides.
+        p = ((target or {}).get("plan") or {}) if own.get("same_as") else own
         if p.get("route") != "ui" or not p.get("implied_behaviour") or not a["bare_objects"]:
             continue
         a["behaviour_gap"] = {"implied": p["implied_behaviour"], "objects": a["bare_objects"]}

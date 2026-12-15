@@ -918,6 +918,10 @@ def _seed_built(store: LocalFolderStore, s: SeedEntry, log) -> SeedResult:
     work = None
     try:
         made = shapes.entry_for(s.build.shape, s.build.params)
+        # Labs name the shape as shapes.py does: the seed list must say the same.
+        if (s.asset_id, s.name) != (made["asset_id"], made["name"]):
+            raise LibraryError(f"the seed list calls the {s.build.shape} shape {s.asset_id} / {s.name}, "
+                               f"but shapes.py calls it {made['asset_id']} / {made['name']}")
         prov = Provenance(**made["provenance"])
         was = old.provenance if old else None
         current = (was is not None and was.builder == prov.builder
@@ -940,7 +944,9 @@ def _seed_built(store: LocalFolderStore, s: SeedEntry, log) -> SeedResult:
     except ConcurrentWriteError:
         raise
     except Exception as exc:
-        detail = str(exc) if isinstance(exc, (LibraryError, shapes.ShapeError)) \
+        # By class name: run as a script, this module is loaded a second time by shapes.py
+        # (as ``library``), and an error raised through that copy is another class.
+        detail = str(exc) if type(exc).__name__ in ("LibraryError", "ShapeError") \
             else f"{type(exc).__name__}: {exc}"
         return SeedResult(s.asset_id, "failed", detail)
     finally:
