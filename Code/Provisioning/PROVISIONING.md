@@ -1032,9 +1032,10 @@ python "Code/Provisioning/provision_lab.py" --resume <run folder> [--overwrite]
 ## Open questions (settled in the listed issue)
 
 - The headset contract (`Code/HEADSET_CONTRACT.md`, #105) now follows the importer in
-  Quest3_CyberAR#40. Still to do: see it on a headset, measure the budgets on the
-  device, and decide whether arrow, cone, torus, dome, grid and panel, which the
-  headset now builds itself, still ship as models (#109; the shapes section above
+  Quest3_CyberAR#40. Still to do: see it on a headset and measure the budgets on the
+  device. Decided 2026-12-15: arrow, cone, dome, grid and panel are named as headset
+  shapes, not shipped as models; only the thin ring stays a provided model (the
+  contract's "What this means for the simple shapes"; the shapes section above
   predates that).
 - How a flagged behaviour is moved to a component (#116).
 - Default LLM model per step (#106), chosen from the current roster and recorded.

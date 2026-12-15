@@ -363,8 +363,9 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   the headset also reads 0-1 colors; `pointerReceiver` maps to the XR Interaction Toolkit),
   except the `tint` rule, which the headset takes from here (one commit on Quest3_CyberAR
   branch `claude/vibrant-brown-lbjvh3`). Cited against that branch; **nothing seen on a
-  headset yet**. Also open: budgets measured on a device, what a click does, text size, and
-  provisioning still planning six of those shapes as models (#109).
+  headset yet**. Also open: budgets measured on a device, what a click does, text size. For
+  #109 this means arrow, cone, dome, grid and panel are named as headset shapes, and
+  only the thin ring is still a provided model (the contract has the table).
   `demoButtonPrefab` and `labObject` (the headset's own) are in `HEADSET_ONLY_PREFABS`: in
   the app, warned when a lab names them.
 - **`Code/Provisioning/headset_test_bundle.py`** + **`HEADSET_TEST.md`**: a hand-built bundle

@@ -78,10 +78,26 @@ A model in `Models/` wins over a shape of the same name, and a shape over a buil
 prefab. The headset matches a `Models/` file's name ignoring case; a bundle still
 writes it exactly.
 
-**Not followed up here:** provisioning still knows only the first six shapes
-(`routing.HEADSET_PRIMITIVES`, `reuse.SHAPES`) and plans to ship the other six as
-models (#109). Now that the headset builds them, that plan can shrink; it is #109's
-decision, not made in this file.
+### What this means for the simple shapes (#109) *(decided 2026-12-15)*
+
+The headset builds the shapes #109 planned to ship as models, so provisioning names
+the headset's shape instead of building and bundling a file. One exception: the ring.
+
+| #109 shape | In the bundled lab | Note |
+|---|---|---|
+| `sphere`, `cube`, `plane`, `capsule`, `cylinder`, `quad` | `<shape>Primitive` | the cylinder is 1 m across, not Unity's 0.5 |
+| `arrow` | `arrowPrimitive` | points **+Z** (a #109 model pointed +Y); shaft 0.08, head 0.2 across |
+| `cone` | `conePrimitive` | same shape |
+| `dome` | `domePrimitive` | same shape |
+| `grid` | `gridPrimitive` | 10 x 10 cells, 1 cm lines |
+| `rounded_panel` | `panelPrimitive` | **0.02** thick (a #109 model was 0.04), so its front face is at z = -0.01 before the lab's scale; text goes just in front of that |
+| `ring` (a thin orbit ring) | **still a provided model** | the headset's `torusPrimitive` has a tube 0.2 m thick at scale 1. Scaling can't thin a tube, so it can't draw an orbit line |
+| (new) `torus` | `torusPrimitive` | a thick ring or donut, if a lab needs one |
+
+So `routing.HEADSET_PRIMITIVES` (and `reuse.SHAPES`, which follows it) grows to the
+eleven shapes with a `Primitive` name above, and the only shape still built and seeded
+as a model is the thin ring. This file and `bundle.PRIMITIVES` already say so; the
+code change belongs to #109.
 
 `validate` lists a `prefab` that is none of 1–3 as **missing** (as it does a
 primitive name in the wrong case), and a model file no object uses as a warning.
