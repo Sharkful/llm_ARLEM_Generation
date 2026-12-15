@@ -15,8 +15,11 @@ entry to store them under (provenance included), or ``ok=False`` with a reason, 
 the asset falls through to search (#110) or the composite builder (#112). The same
 input and data give the same files.
 
-Registered builders (``registry()``): ``molecule`` (#111, ``molecule.py``). Builders
-load lazily, so routing works without their dependencies (trimesh) installed.
+Registered builders (``registry()``): ``molecule`` (#111, ``molecule.py``),
+``macromolecule`` (#114, ``macromolecule.py``: the Protein Data Bank), ``dna`` (#114,
+``dna.py``: idealized B-DNA) and ``crystal`` (#114, ``crystal.py``: the Crystallography
+Open Database). Builders load lazily, so routing works without their dependencies
+(trimesh, gemmi) installed.
 """
 
 from __future__ import annotations
@@ -40,6 +43,8 @@ class BuilderInfo:
     # (Provenance.builder_version), so build_assets --save replaces an entry an older
     # version made (never a newer or a reviewed one).
     version: int = 1
+    # Checks a plan's builder_input: a problem sentence for the route step's reask, or None.
+    check_input: Optional[Callable[[str], Optional[str]]] = None
 
     def option_names(self) -> tuple[str, ...]:
         return tuple(o for o, _ in self.options)
@@ -73,7 +78,7 @@ class BuildResult:
 
 REGISTRY: list[BuilderInfo] = []
 # Modules whose ``INFO`` is registered on first use of ``registry()``.
-DEFAULT_BUILDERS = ("molecule",)
+DEFAULT_BUILDERS = ("molecule", "macromolecule", "dna", "crystal")
 _defaults_loaded = False
 
 

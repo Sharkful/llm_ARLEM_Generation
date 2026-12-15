@@ -59,6 +59,7 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 HERE = Path(__file__).resolve().parent
+ENV_FILE = HERE.parent.parent / ".env"   # source keys (Poly Pizza, Smithsonian); the smoke test sets None
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
@@ -545,7 +546,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
 
     try:   # keys for sources such as Poly Pizza live in .env, like the LLM keys
         from dotenv import load_dotenv
-        load_dotenv(HERE.parent.parent / ".env")
+        if ENV_FILE is not None:
+            load_dotenv(ENV_FILE)
     except ImportError:
         pass
     chosen_sources = []

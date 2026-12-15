@@ -260,6 +260,8 @@ class LabAssetPlan(BaseModel):
             else:
                 if not (a.builder_input or "").strip():
                     problems.append(f"{name!r}: route {a.route} needs builder_input ({builder.needs})")
+                elif builder.check_input and (why := builder.check_input(a.builder_input)):
+                    problems.append(f"{name!r}: {a.route} builder_input {a.builder_input!r}: {why}")
                 unknown = [o for o in a.builder_options if o not in builder.option_names()]
                 if unknown:
                     offered = ", ".join(builder.option_names()) or "none"

@@ -669,10 +669,33 @@ def _network_failure(url: str, exc: BaseException) -> DownloadError:
     return DownloadError(text, transient=transient)
 
 
+_SSL_CONTEXT: list = []
+
+
+def _ssl_context() -> Optional[ssl.SSLContext]:
+    """The context downloads verify certificates with. On Windows and macOS: the operating
+    system's own verifier (``truststore``), which, unlike Python's, fetches a root or
+    intermediate certificate the machine hasn't cached yet. Without it, sites such as the
+    Protein Data Bank's fail there with CERTIFICATE_VERIFY_FAILED ("unable to get local
+    issuer certificate") while the browser opens them. Elsewhere, or without truststore:
+    Python's default (``None``). Verification is never turned off."""
+    if not _SSL_CONTEXT:
+        context = None
+        if sys.platform in ("win32", "darwin"):
+            try:
+                import truststore
+                context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            except ImportError:
+                pass
+        _SSL_CONTEXT.append(context)
+    return _SSL_CONTEXT[0]
+
+
 def _fetch_once(url: str, dest: Path, headers: Optional[dict] = None) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp, open(dest, "wb") as out:
+        with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT, context=_ssl_context()) as resp, \
+                open(dest, "wb") as out:
             expected = resp.headers.get("Content-Length")
             total = 0
             while chunk := resp.read(1 << 16):
