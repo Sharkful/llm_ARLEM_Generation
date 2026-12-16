@@ -1,10 +1,22 @@
 """
-Provision a lab's models and textures (spec: PROVISIONING.md). So far: the plan
-(#106, #108). ``--dry-run`` audits the lab, looks every asset up in the library by
-name or alias, asks the reuse judge (one LLM call) which of the rest the library
-already has by meaning, and makes one more call that describes and routes what is
-left. It downloads and builds nothing. The full run (#113) comes later.
+Provision a lab's models and textures (spec: PROVISIONING.md).
 
+**The plan** (#106, #108; ``--dry-run`` stops here): audit the lab, look every asset
+up in the library by name or alias, ask the reuse judge (one LLM call) which of the
+rest the library already has by meaning, and make one more call that describes and
+routes what is left.
+
+**The full run** (#113; no ``--dry-run``): the plan, then each step on the same run
+folder, as its own CLI would: build (``build_assets``), search (``search_assets``,
+simplifying what is over the budget), assemble (``build_composites --from-search``),
+then rewrite a copy of the lab and bundle it (``package``): ``<Name>Lab/`` with
+``Models/``, ``Textures/``, ``CREDITS.txt`` and the lab JSON, zipped and checked with
+``bundle.py validate --complete``.
+
+    python "Code/Provisioning/provision_lab.py" <lab>_output.json
+        [--model KEY] [--library PATH] [--run-group NAME] [--save] [--bundle FOLDER]
+        [--bundle-name NAME] [--panel auto|cube|panel|quad] [--no-reuse] [--save-aliases]
+    python "Code/Provisioning/provision_lab.py" --resume <run folder>
     python "Code/Provisioning/provision_lab.py" <lab>_output.json --dry-run
         [--model KEY] [--library PATH] [--metrics PATH] [--run-group NAME]
         [--no-reuse] [--save-aliases]
@@ -16,8 +28,15 @@ single-entry matches (not built-ins) as library aliases, so the next run finds t
 The plan is saved as ``provisioning_manifest.json`` in
 ``Artifacts/Data/Provisioning/[<run group>/]<lab>_<timestamp>/``.
 
-Exit codes: 0 planned (or audited, with --no-llm); 1 the reuse judge or the
-describe-and-route call failed; 2 bad input or environment.
+``--save`` stores what was built, found and assembled in the library (with the lab's
+names as aliases). ``--bundle FOLDER`` adds to an existing bundle folder (e.g. one
+narration made) instead of a new one in the run folder. ``--resume`` reruns a folder
+with its saved settings: each step skips what it already decided.
+
+Exit codes, dry run: 0 planned (or audited, with --no-llm); 1 the reuse judge or the
+describe-and-route call failed; 2 bad input or environment. Full run: 0 complete;
+1 incomplete (resume it), invalid or failed; 2 bad input or environment; 3 complete
+but needs review (placeholders or an unreviewed model shipped).
 """
 
 from __future__ import annotations
@@ -47,6 +66,9 @@ import library  # noqa: E402
 import llm  # noqa: E402
 import reuse  # noqa: E402
 import routing  # noqa: E402
+
+MANIFEST = "provisioning_manifest.json"
+EXIT_FOR = {"complete": 0, "needs_review": 3, "incomplete": 1, "invalid": 1, "failed": 1}
 
 
 def _now() -> str:
@@ -398,12 +420,20 @@ def run_dir_for(input_path: Path, run_group: Optional[str], stamp: str) -> Path:
 
 def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = None,
          output_root: Optional[Path] = None) -> int:
-    ap = argparse.ArgumentParser(description="Provision a lab's models and textures (so far: "
-                                             "the plan, with --dry-run).")
-    ap.add_argument("lab", help="a json_lab *_output.json")
+    ap = argparse.ArgumentParser(description="Provision a lab's models and textures: plan, build, "
+                                             "search, assemble, rewrite and bundle.")
+    ap.add_argument("lab", nargs="?", help="a json_lab *_output.json")
+    ap.add_argument("--resume", metavar="RUN", help="rerun this full-run folder with its saved settings")
     ap.add_argument("--dry-run", action="store_true",
-                    help="plan only: audit, library lookup, reuse, describe and route "
-                         "(required for now)")
+                    help="plan only: audit, library lookup, reuse, describe and route")
+    ap.add_argument("--save", action="store_true",
+                    help="full run: store what was built, found and assembled in the library")
+    ap.add_argument("--bundle", metavar="FOLDER",
+                    help="full run: add to this existing bundle folder (e.g. narration's) instead of "
+                         "a new one in the run folder")
+    ap.add_argument("--bundle-name", help="full run: the bundle folder and zip name (default from labId)")
+    ap.add_argument("--panel", choices=("auto", "cube", "panel", "quad"), default="auto",
+                    help="full run: the shape a UI-like object becomes (rewrite_lab.py --panel)")
     ap.add_argument("--no-llm", action="store_true",
                     help="stop after the audit and library lookup (no API key needed)")
     ap.add_argument("--no-reuse", action="store_true",
@@ -423,8 +453,19 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         print(f"error: {msg}", file=sys.stderr)
         return 2
 
-    if not args.dry_run:
-        return fail("only --dry-run is available so far; the full run comes with #113")
+    if args.resume:
+        if args.lab or args.dry_run or args.save or args.bundle or args.bundle_name or args.no_llm \
+                or args.no_reuse or args.save_aliases or args.library or args.metrics or args.run_group:
+            return fail("--resume takes only the run folder (its settings are saved)")
+        return resume(Path(args.resume), call_fn=call_fn)
+    if not args.lab:
+        return fail("give a lab (a json_lab *_output.json), or --resume <run folder>")
+    if not args.dry_run and args.no_llm:
+        return fail("--no-llm plans nothing to provide: use it with --dry-run")
+    if args.dry_run and (args.save or args.bundle or args.bundle_name):
+        return fail("--save, --bundle and --bundle-name are for the full run, not --dry-run")
+    if args.bundle and not Path(args.bundle).is_dir():
+        return fail(f"--bundle {args.bundle}: no such folder")
     if args.run_group and not _RUN_GROUP.match(args.run_group):
         return fail("--run-group may use only letters, digits, '_' and '-'")
     if args.save_aliases and (args.no_llm or args.no_reuse):
@@ -508,7 +549,12 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         n += 1
         run_dir = base.with_name(f"{base.name}_{n}")
     run_dir.mkdir(parents=True)
-    manifest_path = run_dir / "provisioning_manifest.json"
+    manifest_path = run_dir / MANIFEST
+    if not args.dry_run:
+        manifest["run"] = {"status": "running", "settings": {
+            "library": args.library, "model": args.model, "save": args.save,
+            "bundle": str(Path(args.bundle).resolve()) if args.bundle else None,
+            "bundle_name": args.bundle_name, "panel": args.panel}, "runs": []}
     library.write_json_atomic(manifest_path, manifest)
 
     _print_plan(manifest)
@@ -517,8 +563,153 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         for label, rec in (("the reuse judge", reuse_record), ("describe and route", record)):
             if rec and rec.get("error"):
                 print(f"error: {label} failed: {rec['error']}", file=sys.stderr)
+        if not args.dry_run:
+            manifest["run"].update(status="failed", reason="the plan failed: start a new run")
+            library.write_json_atomic(manifest_path, manifest)
         return 1
-    return 0
+    if args.dry_run:
+        return 0
+    return full_run(run_dir, call_fn=call_fn)
+
+
+# ── The full run (#113) ───────────────────────────────────────────────
+
+
+def resume(path: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
+    manifest_path = path / MANIFEST if path.is_dir() else path
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot read {manifest_path}: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(manifest, dict) or manifest.get("tool") != "provision_lab":
+        print(f"error: {manifest_path} is not a provision_lab manifest", file=sys.stderr)
+        return 2
+    if not isinstance(manifest.get("run"), dict):
+        print(f"error: {manifest_path.parent} is a dry run; start a full run on the lab instead",
+              file=sys.stderr)
+        return 2
+    if manifest.get("status") != "planned":
+        print(f"error: its plan's status is {manifest.get('status')!r}: start a new run", file=sys.stderr)
+        return 2
+    print(f"resuming {_rel(manifest_path.parent)}")
+    return full_run(manifest_path.parent, call_fn=call_fn)
+
+
+def _step(label: str, fn, argv: list[str], **kwargs) -> int:
+    print(f"\n== {label} ==")
+    try:
+        return fn(argv, **kwargs)
+    except SystemExit as exc:   # argparse in a step: a bug, not the user's input
+        return exc.code if isinstance(exc.code, int) else 2
+
+
+def _cost(summary) -> float:
+    try:
+        return float(((summary or {}).get("cost") or {}).get("total_usd") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
+    """Build, search, assemble, rewrite and bundle a planned run folder; record it in
+    the manifest's ``run`` part. Each step resumes on its own (what it decided earlier
+    is kept), so this is also what ``--resume`` does."""
+    import build_assets
+    import build_composites
+    import package
+    import rewrite_lab
+    import search_assets
+
+    manifest_path = run_dir / MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    settings = manifest["run"]["settings"]
+    started = _now()
+    lab_path = Path(manifest["source"]["input"])
+    lab_path = lab_path if lab_path.is_absolute() else PROJECT_ROOT / lab_path
+    common = [str(run_dir)] + (["--library", settings["library"]] if settings.get("library") else [])
+    save = ["--save"] if settings.get("save") else []
+    planned = [a for a in manifest.get("assets") or [] if a.get("status") == "planned"]
+    routes = Counter(str((a.get("plan") or {}).get("route")) for a in planned)
+    steps: dict[str, int] = {}
+
+    def stop(code: int, reason: str) -> int:
+        manifest["run"].update(status="failed", reason=reason, steps=steps)
+        manifest["run"].setdefault("runs", []).append({"started": started, "finished": _now(),
+                                                       "status": "failed"})
+        library.write_json_atomic(manifest_path, manifest)
+        print(f"error: {reason}", file=sys.stderr)
+        return code
+
+    if any(r.startswith("builder:") for r in routes):
+        steps["build"] = _step("build", build_assets.main, common + save)
+    if routes.get("search"):
+        steps["search"] = _step("search", search_assets.main, common + save, call_fn=call_fn)
+    search_results = package._read(run_dir / package.SEARCH_RESULTS)
+    left = any(r.get("status") == "no_match" and r.get("kind") == "model"
+               for r in search_results.get("assets") or [])
+    if routes.get("composite") or left:
+        steps["composite"] = _step("assemble", build_composites.main,
+                                   common + save + (["--from-search"] if search_results else []),
+                                   call_fn=call_fn)
+    bad = [name for name, code in steps.items() if code == 2]
+    if bad:
+        return stop(2, f"the {', '.join(bad)} step stopped on bad input or environment (see above)")
+
+    print("\n== rewrite and bundle ==")
+    try:
+        lab = audit.load_lab(lab_path)
+        names, identity = rewrite_lab.library_names(settings.get("library"))
+        store = Known(settings.get("library")).store
+        record = package.finish(run_dir, manifest, lab, lab_path, store=store, names=names,
+                                identity=identity, model=settings.get("model") or llm.DEFAULT_MODEL,
+                                panel=settings.get("panel") or "auto",
+                                bundle_dir=Path(settings["bundle"]) if settings.get("bundle") else None,
+                                bundle_name=settings.get("bundle_name"), call_fn=call_fn)
+    except (audit.InputError, library.LibraryError, OSError, ValueError) as exc:
+        return stop(2, str(exc))
+
+    costs = {"plan": _cost(manifest.get("llm")),
+             "search": _cost(search_results.get("llm")),
+             "composite": sum(_cost(v) for v in (package._read(run_dir / package.COMPOSITE_RESULTS)
+                                                 .get("llm") or {}).values()),
+             "rewrite": record["rewrite"].get("text_cost_usd") or 0.0}
+    manifest["run"].update(
+        status=record["status"], steps=steps, assets=record.get("assets", []),
+        bundle=record.get("bundle"), rewrite=record["rewrite"], counts=record.get("counts"),
+        llm_cost_usd={k: round(v, 6) for k, v in costs.items()},
+        library_after=(Known(settings.get("library")).identity if settings.get("save") else None))
+    if record.get("reason"):
+        manifest["run"]["reason"] = record["reason"]
+    else:
+        manifest["run"].pop("reason", None)
+    manifest["run"].setdefault("runs", []).append({"started": started, "finished": _now(),
+                                                   "status": record["status"], "steps": steps})
+    library.write_json_atomic(manifest_path, manifest)
+    _print_run(manifest["run"])
+    return EXIT_FOR.get(record["status"], 1)
+
+
+def _print_run(run: dict) -> None:
+    print()
+    for a in run.get("assets") or []:
+        where = a.get("bundle_file") or ""
+        why = f"  ({a['reason']})" if a.get("reason") and a["status"] not in package_done() else ""
+        print(f"  {a['kind']:7} {a['name'][:32]:32} {a['status']:17} {where}{why}"[:200])
+    b = run.get("bundle") or {}
+    if b:
+        v = b.get("validation") or {}
+        print(f"bundle: {b.get('zip')} ({len(b.get('shipped') or [])} file(s) shipped, "
+              f"{len(b.get('missing') or [])} placeholder(s), {b.get('credits', 0)} credit(s); "
+              f"validation: {'ok' if v.get('ok') else 'FAILED'})")
+        for e in v.get("errors") or []:
+            print(f"  error: {e}", file=sys.stderr)
+    print(f"status: {run['status']}" + (f": {run['reason']}" if run.get("reason") else ""))
+
+
+def package_done() -> tuple:
+    import package
+    return package.DONE
 
 
 if __name__ == "__main__":

@@ -102,9 +102,15 @@ python "Code/Narration/bundle.py" validate "<Name>Lab.zip"   # --complete: every
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
-Provisioning (models and textures for labs; so far the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders search and simplifying, #106-#112, #114, part of #113):
+Provisioning (models and textures for labs: the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders, search and simplifying, and the full run that bundles it all, #106-#114):
 
 ```bash
+# The full run: plan, build, search (simplifying), assemble, rewrite a copy of the lab and bundle it:
+# <run>/<Name>Lab/ (Models/, Textures/, CREDITS.txt, lab JSON) + <Name>Lab.zip, validated. Exit 0 complete,
+# 1 incomplete/invalid (resume it), 2 bad input, 3 needs review (placeholders shipped). --save stores what it made.
+python "Code/Provisioning/provision_lab.py" "Artifacts/Data/Benchmark/Outputs/<run>_output.json" --run-group testing
+python "Code/Provisioning/provision_lab.py" "<lab>_output.json" --bundle "Artifacts/Data/Narration/testing/<run>/<Name>Lab"   # add to narration's bundle
+python "Code/Provisioning/provision_lab.py" --resume "Artifacts/Data/Provisioning/testing/<run>"
 # --dry-run: audit + library lookup + reuse judge + describe and route (two LLM calls); builds nothing.
 # --no-llm stops after the audit (no key); --no-reuse skips the judge; --save-aliases saves its matches.
 # Output: Artifacts/Data/Provisioning/[<run group>/]<lab>_<ts>/
@@ -498,7 +504,7 @@ not reused. Built so far:
   -Z face, the top of a panel lying flat, or the -X face of a board thin in X; a label a later clip fills is sized for that text) and is a first try for headset testing (text size
   is the contract's open point). Nothing is
   written unless the copy is a valid `Lab` with no component lost. Other routes' objects are
-  left for #113; a textured shape with no texture is listed in `images_pending`.
+  left as they are by this CLI; the full run passes what it made and found (`rewrite_run(provided=...)`); a textured shape with no texture is listed in `images_pending`.
 - **`audit.py`** (#106): every `prefab` / `texture` a lab references (grouped ignoring case;
   `demoPrefab` excluded; clip changes can't set either), with uses, text on the object and its
   behaviour components (both also from clip changes, by `target`), narration sentences that mention it, the hierarchical
@@ -604,14 +610,28 @@ not reused. Built so far:
   makes its own for the vision ranker, and a composite run makes two (plan and repair; review),
   so its cost is the sum of both. Per-step records (calls, tokens, cost, retries, served models)
   plus a whole-client tracker summary.
-- **`provision_lab.py`** (#106, #108): the CLI; only `--dry-run` so far. With no library at the
+- **`provision_lab.py`** (#106, #108, #113): the CLI. `--dry-run` plans; without it the **full run**
+  follows the plan with each step on the same run folder, as its own CLI would (build, search,
+  assemble `--from-search`; their stdout under a heading each), then **`package.py`**: per asset
+  what it became, from the steps' results files (`library`/`shape`/`ui`/`built`/`found`/`assembled`
+  done; `needs_review` a composite shipped unreviewed; `failed`/`not_run`/`needs_simplifying` retry;
+  `no_match`/`unsupported` (texture draw/generate)/`flagged`/`unplanned` placeholders), the lab
+  rewritten by `rewrite_lab.rewrite_run` with the provided files (shipped under the lab's own
+  names), 0-1 colors converted, `<Name>Lab/` with `Models/`, `Textures/` (moon maps included),
+  `CREDITS.txt` and the JSON, zipped and validated (only placeholders may be missing). The
+  manifest's `run` part holds run status (`complete` / `needs_review` / `incomplete` / `invalid` /
+  `failed`; the plan's `status` stays `planned`), settings, step exit codes, the bundle record,
+  cost per step and `runs`. `--resume` reruns with the saved settings (each step skips what it
+  decided: `build_assets` keeps same-input same-version builds); `--bundle FOLDER` adds to an
+  existing bundle (narration's; its JSON, kept in `<run>/bundle_source/`, is what is rewritten);
+  `--save` stores results in the library. With no library at the
   default location it falls back to the seed list's built-ins; a broken library, or a
   `--library` / `$ARLEM_ASSET_LIBRARY` path with none, is an error. Assets are keyed by kind and name (a model and a
   texture can share a name). No call and no key when the library has everything. Writes
   `provisioning_manifest.json` (library identity, routing record with cost, served models,
   transient retries and reask restarts, per-asset status and plan; anything merged into a
   flagged asset is flagged too).
-- **`smoke_test.py`**: offline (mock download server, throwaway library, fake LLM, the
+- **`smoke_test.py`**: offline (mock download server, throwaway library, fake LLM, the full run end to end, the
   real client against a mock Anthropic server, the molecule builder against a mock
   PubChem, the structure builders against a mock PDB and COD, search against mock Poly Haven / GitHub / NASA servers with a fake vision
   ranker, the composite builder with a fake plan and review LLM plus the real client

@@ -77,6 +77,14 @@ texture coordinates, material, colors and instancing. Part 7 also covers search'
 simplify step: a model left over the budget simplified on a rerun, the vision check that
 accepts or refuses it, and a reviewer's --choose.
 
+Part 13: the full run (#113), offline: one ``provision_lab.py`` command plans (fake
+LLM), builds (dna), searches (a fake source and ranker), assembles (a fake part plan
+and review, also what search found no match for), rewrites (shape, panel, provided
+models, 0-1 colors) and bundles (Models/, Textures/, CREDITS.txt, the zip, validated;
+placeholders the only missing files); exit 3 for needs review; ``--resume`` redoes
+nothing decided (no call, builds kept) and builds what failed; ``--bundle`` adds to a
+narration bundle keeping its clip names and audio; ``--save``; bad input.
+
 Requires the project venv (pydantic, Pillow; Part 5 also anthropic and instructor;
 Parts 6 and 7 trimesh and matplotlib; Part 8 also manifold3d, scikit-image and shapely;
 Part 9 also gemmi; Part 12 pymeshlab, skipped with a note without it).
@@ -97,6 +105,7 @@ import socket
 import ssl
 import subprocess
 import sys
+from collections import Counter
 import tempfile
 import threading
 from pathlib import Path
@@ -956,7 +965,7 @@ def part3(tmp: Path) -> None:
     def last_manifest():
         return json.loads(max(out.rglob("provisioning_manifest.json"), key=os.path.getmtime).read_text(encoding="utf-8"))
 
-    check(run(str(lab_path))[0] == 2, "CLI: without --dry-run -> exit 2 (the full run is #113)")
+    check(run(str(lab_path), "--no-llm")[0] == 2, "CLI: --no-llm without --dry-run -> exit 2 (it plans nothing)")
     check(run(str(lab_path), "--dry-run", "--run-group", "bad name")[0] == 2, "CLI: a bad run group -> exit 2")
     check(run(str(tmp / "bad.json"), "--dry-run", "--no-llm")[0] == 2, "CLI: not a lab -> exit 2")
     saved_default, lib.DEFAULT_LIBRARY = lib.DEFAULT_LIBRARY, tmp / "no_library"  # empty default
@@ -3951,6 +3960,244 @@ def part12(tmp: Path) -> None:
           "vertex colors survive simplifying, and both nodes still share one mesh")
 
 
+def part13(tmp: Path) -> None:
+    """The full run (#113): plan, build, search, assemble, rewrite and bundle, offline."""
+    print("\nPart 13: the full run (#113): plan, build, search, assemble, rewrite, bundle")
+    import trimesh
+    import build_composites
+    import composite as C
+    import package
+    import provision_lab
+    import search_assets as S
+    import sources as src
+    sys.path.append(str(ROOT / "Code" / "Narration"))
+    import bundle
+
+    base = tmp / "full"
+    base.mkdir()
+    store = lib.LocalFolderStore(base / "library", create=True)
+    img = base / "mars.jpg"
+    img.write_bytes(jpeg_bytes())
+    store.put(lib.LibraryEntry(asset_id="mars_map", kind="texture", name="2k_mars", description="Mars",
+                               mapping="equirectangular", pixels=[64, 32],
+                               provenance=lib.Provenance(license="CC-BY-4.0", author="Solar System Scope",
+                                                         title="2k_mars", source_url="https://example.org/m.jpg")),
+              {"texture": img})
+    store.put(lib.LibraryEntry(asset_id="moveable_sphere", kind="model", name="moveableSphere", builtin=True,
+                               review="builtin", description="a sphere students drag"))
+    heart_glb = base / "heart_source.glb"
+    trimesh.Scene(trimesh.creation.icosphere(subdivisions=2)).export(heart_glb)
+
+    class FakeSource(src.Source):
+        name, kinds = "fake", ("model",)
+
+        def search(self, queries, kind, limit=src.PER_SOURCE):
+            if not any("heart" in q.lower() for q in queries):
+                return []
+            return [src.Candidate(source="fake", id="h1", kind="model", name="Heart Model",
+                                  page_url="https://example.org/heart", thumbnail_url=None,
+                                  license="CC-BY-4.0", author="Tester", format="glb", triangles=320)]
+
+        def fetch(self, cand, dest_dir):
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(heart_glb, dest_dir / "heart.glb")
+            return dest_dir / "heart.glb"
+
+    obj = lambda **kw: {"position": [0, 0, 0], "scale": [0.3, 0.3, 0.3], **kw}  # noqa: E731
+    lab = {
+        "labId": "full_run_lab", "courseName": "Test", "objectives": ["see things"],
+        "modules": [{
+            "moduleName": "One", "description": "first", "educationalObjectives": ["a"],
+            "objects": [
+                obj(prefab="dnaHelixPrefab", name="helix", color=[0.5, 0.2, 0.9, 1]),
+                obj(prefab="bigArrowPrefab", name="pointer"),
+                obj(prefab="infoPanelPrefab", name="info", scale=[1, 0.6, 0.02],
+                    components=[{"type": "TextMeshProComponent", "text": "Key ideas"}]),
+                obj(prefab="heartPrefab", name="heart"),
+                obj(prefab="gizmoPrefab", name="gizmo"),
+                obj(prefab="valvePrefab", name="valve"),
+                obj(prefab="moveableSphere", name="mars", texture="2k_mars"),
+                obj(prefab="moveableSphere", name="wall", texture="brickWall"),
+                obj(prefab="spinnerPrefab", name="spinner"),
+            ],
+            "clips": [{"clipName": "c1", "autoAdvance": False, "changeMeaning": "Shows every object of the lab at once.",
+                       "narration": "Here is the helix, the heart, its valve and a gizmo."}]}],
+    }
+    lab_path = base / "full_run_lab_output.json"
+    lab_path.write_text(json.dumps(lab), encoding="utf-8")
+
+    routes = fake_router({
+        "dnaHelixPrefab": {"route": "builder:dna", "form": "structure", "builder_input": "two turns",
+                           "builder_options": []},
+        "bigArrowPrefab": {"route": "shape", "form": "diagram_element", "shape": "arrow"},
+        "infoPanelPrefab": {"route": "ui", "form": "ui"},
+        "heartPrefab": {"route": "search", "form": "organism", "search_keywords": ["human heart", "heart"]},
+        "gizmoPrefab": {"route": "composite", "form": "object", "must_be_right": ["two parts"]},
+        "valvePrefab": {"route": "search", "form": "organism", "search_keywords": ["mitral valve", "valve"],
+                        "must_be_right": ["a ring with flaps"]},
+        "brickWall": {"route": "draw", "form": "diagram"},
+        "spinnerPrefab": {"route": "component", "form": "other"},
+    })
+    plan = {"design_notes": "two boxes", "parts": [
+        {"name": "base", "shape": "box", "size": [1, 0.3, 1], "relation": "at", "color": [120, 120, 120]},
+        {"name": "top", "shape": "sphere", "size": [0.5, 0.5, 0.5], "relation": "on_top_of", "target": "base",
+         "color": [200, 60, 60]}]}
+    seen = {"calls": Counter(), "valve_passes": False}
+
+    def fake(response_model, messages, max_retries):
+        name = response_model.__name__
+        seen["calls"][name] += 1
+        if name in ("ReusePlan", "LabAssetPlan"):
+            return routes(response_model, messages, max_retries)
+        content = messages[0]["content"]
+        text = content if isinstance(content, str) else "\n".join(c for c in content if isinstance(c, str))
+        if response_model is S.CandidateRanking:
+            nums = re.findall(r"Candidate (\d+): (.+?) \(from", text)
+            return response_model.model_validate({"ranking": [
+                {"number": int(n), "fits": "Heart" in nm, "reason": "test"} for n, nm in nums]})
+        if response_model is C.CompositePlan:
+            return response_model.model_validate(plan)
+        if response_model is C.CompositeReview:
+            asset = re.search(r"name in the lab: (\w+)", text).group(1)
+            ok = asset != "valvePrefab" or seen["valve_passes"]
+            return response_model.model_validate({
+                "seen": "two shapes", "passes": ok, "problems": [] if ok else ["no flaps"],
+                "facts": [{"number": 1, "met": ok, "note": "checked"}]})
+        raise AssertionError(f"unexpected call for {name}")
+
+    saved_sources = dict(src.SOURCES)
+    saved_env_file = S.ENV_FILE
+    src.SOURCES.clear()
+    src.SOURCES["fake"] = FakeSource()
+    S.ENV_FILE = None
+
+    def run(*args):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = provision_lab.main(list(args), call_fn=fake, output_root=base / "out")
+        return code, buf.getvalue()
+
+    try:
+        code, text = run(str(lab_path), "--library", str(base / "library"), "--run-group", "t")
+        runs = sorted((base / "out" / "t").iterdir())
+        run_dir = runs[-1]
+        m = json.loads((run_dir / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        r = m.get("run") or {}
+        by = {a["name"]: a for a in r.get("assets") or []}
+        st = {n: a["status"] for n, a in by.items()}
+        check(code == 3 and r.get("status") == "needs_review" and m["status"] == "planned"
+              and st == {"dnaHelixPrefab": "built", "bigArrowPrefab": "shape", "infoPanelPrefab": "ui",
+                         "heartPrefab": "found", "gizmoPrefab": "assembled", "valvePrefab": "needs_review",
+                         "moveableSphere": "library", "2k_mars": "library", "brickWall": "unsupported",
+                         "spinnerPrefab": "flagged"},
+              f"one command plans, builds, searches, assembles and bundles; exit 3, needs review ({st}, exit {code})")
+        check(by["valvePrefab"]["route"] == "search, then composite" and "the composite's review" in
+              by["valvePrefab"]["reason"] and "#118" in by["brickWall"]["reason"],
+              "what search found no match for is assembled; reasons for a reviewer are kept")
+        b = r.get("bundle") or {}
+        zip_path = ROOT / b["zip"] if not Path(b.get("zip", "")).is_absolute() else Path(b["zip"])
+        report = bundle.validate_bundle(zip_path)
+        folder = zip_path.with_suffix("")
+        shipped = sorted(x["file"] for x in b.get("shipped") or [])
+        check(zip_path.name == "FullRunLab.zip" and report.ok and b["validation"]["ok"]
+              and shipped == ["Models/dnaHelixPrefab.glb", "Models/gizmoPrefab.glb", "Models/heartPrefab.glb",
+                              "Models/valvePrefab.glb", "Textures/2k_mars.jpg"]
+              and sorted(x["name"] for x in b["missing"]) == ["brickWall", "spinnerPrefab"]
+              and sorted(report.missing) == sorted(b["validation"]["missing"]) and len(report.missing) == 2
+              and not report.complete,
+              "the zip: a model per provided asset, the library texture; the placeholders are the only things missing")
+        out = json.loads(next(p for p in folder.glob("*.json")).read_text(encoding="utf-8"))
+        objs = {o["name"]: o for o in out["modules"][0]["objects"]}
+        check(objs["pointer"]["prefab"] == "arrowPrimitive" and objs["info"]["prefab"] in ("cubePrimitive", "panelPrimitive")
+              and any(o.get("parent") == "info" for o in objs.values())
+              and objs["helix"]["color"] == [128, 51, 230, 255] and b["colors_converted"] == 1
+              and objs["heart"]["prefab"] == "heartPrefab" and objs["wall"]["texture"] == "brickWall",
+              "the bundled lab: shapes and panels rewritten, provided models under their lab names, 0-1 colors converted")
+        credits = (folder / bundle.CREDITS_FILE).read_text(encoding="utf-8")
+        check("Textures/2k_mars.jpg" in credits and "Solar System Scope" in credits
+              and "Models/heartPrefab.glb" in credits and "Tester" in credits and "CC-BY-4.0" in credits
+              and b["credits"] == 5,
+              "CREDITS.txt lists every shipped file, the CC-BY ones with their author")
+        check(m["run"]["llm_cost_usd"].keys() >= {"plan", "search", "composite", "rewrite"}
+              and len(m["run"]["runs"]) == 1 and m["run"]["settings"]["library"] == str(base / "library"),
+              "the manifest records the settings, each step's exit code, costs and one entry per run")
+
+        # --resume: nothing decided is redone; a review that now passes is not asked again either.
+        seen["calls"].clear()
+        built_before = (run_dir / "built").stat().st_mtime_ns
+        code, text = run("--resume", str(run_dir))
+        m2 = json.loads((run_dir / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        check(code == 3 and not seen["calls"] and len(m2["run"]["runs"]) == 2
+              and "kept" in text and (run_dir / "built").stat().st_mtime_ns == built_before
+              and {a["name"]: a["status"] for a in m2["run"]["assets"]} == st,
+              f"--resume redoes nothing already decided: no LLM call, builds kept ({dict(seen['calls'])})")
+        code2, _ = run("--resume", str(run_dir), "--save")
+        check(code2 == 2, "--resume takes only the run folder")
+
+        # A build that failed is retried on resume: the run is incomplete until then.
+        res = json.loads((run_dir / "build_results.json").read_text(encoding="utf-8"))
+        res["assets"][0].update(ok=False, reason="network down (a test)")
+        (run_dir / "build_results.json").write_text(json.dumps(res), encoding="utf-8")
+        failed_view = package.outcomes(run_dir, m2)
+        check(failed_view[("model", "dnahelixprefab")]["status"] == "failed",
+              "a failed build is recorded as failed")
+        code, text = run("--resume", str(run_dir))
+        m3 = json.loads((run_dir / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        check(code == 3 and {a["name"]: a["status"] for a in m3["run"]["assets"]}["dnaHelixPrefab"] == "built"
+              and "built   dnaHelixPrefab" in text,
+              "a resume builds what failed before")
+
+        # --bundle: add to an existing bundle (narration's), rewriting its lab JSON.
+        narrated = base / "narrated"
+        names = bundle.bundle_names(lab["labId"])
+        bundle.create_layout(narrated, names)
+        nar_lab = json.loads(json.dumps(lab))
+        nar_lab["modules"][0]["clips"][0]["audioClip"] = "c1_spoken"
+        (narrated / names.folder / names.json_file).write_text(json.dumps(nar_lab), encoding="utf-8")
+        bundle.write_wav(narrated / names.folder / "Audios" / "c1_spoken.wav", b"\0\0" * 2400)
+        code, text = run(str(lab_path), "--library", str(base / "library"), "--run-group", "t",
+                         "--bundle", str(narrated / names.folder))
+        run_b = sorted((base / "out" / "t").iterdir())[-1]
+        mb = json.loads((run_b / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        nb = json.loads((narrated / names.folder / names.json_file).read_text(encoding="utf-8"))
+        report = bundle.validate_bundle(narrated / names.zip_file)
+        check(code == 3 and (narrated / names.zip_file).is_file() and report.ok
+              and nb["modules"][0]["clips"][0]["audioClip"] == "c1_spoken"
+              and (narrated / names.folder / "Models" / "heartPrefab.glb").is_file()
+              and (run_b / package.BUNDLE_SOURCE / names.json_file).is_file()
+              and mb["run"]["bundle"]["added_to_existing"],
+              "--bundle adds the models to narration's bundle, keeping its clip names and audio")
+        code, _ = run("--resume", str(run_b))
+        nb2 = json.loads((narrated / names.folder / names.json_file).read_text(encoding="utf-8"))
+        check(code == 3 and nb2 == nb, "...and a resume rewrites the same source, giving the same lab")
+
+        # Everything provided: exit 0.
+        seen["valve_passes"] = True
+        code, text = run(str(lab_path), "--library", str(base / "library"), "--run-group", "t2", "--save")
+        mc = json.loads((sorted((base / "out" / "t2").iterdir())[-1] / provision_lab.MANIFEST)
+                        .read_text(encoding="utf-8"))
+        check(code == 3 and mc["run"]["status"] == "needs_review"
+              and {a["name"] for a in mc["run"]["assets"] if a["status"] not in package.DONE}
+              == {"brickWall", "spinnerPrefab"}
+              and lib.LocalFolderStore(base / "library").find("heartPrefab") is not None
+              and lib.LocalFolderStore(base / "library").find("dnaHelixPrefab") is not None,
+              "--save stores what was built, found and assembled; only the placeholders still need review")
+
+        # Bad input.
+        bad = [run(str(lab_path), "--no-llm")[0], run(str(lab_path), "--dry-run", "--save")[0],
+               run("--resume", str(base / "nowhere"))[0], run(str(lab_path), "--bundle", str(base / "nowhere"))[0]]
+        dry, _ = run(str(lab_path), "--dry-run", "--library", str(base / "library"), "--run-group", "t3")
+        dry_dir = sorted((base / "out" / "t3").iterdir())[-1]
+        bad.append(run("--resume", str(dry_dir))[0])
+        check(bad == [2, 2, 2, 2, 2] and dry == 0,
+              "bad input exits 2: --no-llm without --dry-run, --save with it, no run folder, no bundle folder, "
+              "resuming a dry run")
+    finally:
+        src.SOURCES.clear()
+        src.SOURCES.update(saved_sources)
+        S.ENV_FILE = saved_env_file
+
+
 def main() -> int:
     saved_env = os.environ.pop(lib.LIBRARY_ENV, None)
     tmp = Path(tempfile.mkdtemp(prefix="provisioning_smoke_"))
@@ -3967,6 +4214,7 @@ def main() -> int:
         part10(tmp)
         part11(tmp)
         part12(tmp)
+        part13(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:

@@ -1,8 +1,8 @@
 """
 Search open libraries for the assets a provisioning plan routed to ``search`` (#110;
 spec: PROVISIONING.md, "Search"), rank the hits, auto-pick one, and keep the ranked
-top 10 for a reviewer (#116). A stepping stone until the full run (#113) does this
-itself, like ``build_assets.py`` for builders.
+top 10 for a reviewer (#116). The full run (``provision_lab.py``, #113) runs this
+step; this CLI runs it alone on a run folder, like ``build_assets.py`` for builders.
 
     python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>"
         [--only NAME ...] [--sources polyhaven nasa] [--model KEY] [--no-vision]

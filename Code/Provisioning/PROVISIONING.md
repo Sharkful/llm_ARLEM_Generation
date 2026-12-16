@@ -1089,7 +1089,7 @@ normalized and models over it are reported, never shipped over.
 `python "Code/Provisioning/normalize.py" <model> --out <folder> [--max-triangles N]`
 normalizes one model to check by eye.
 
-## Provisioning CLI (#106, #108 built; #113)
+## Provisioning CLI (#106, #108, #113 built)
 
 ```
 python "Code/Provisioning/provision_lab.py" <lab_output.json> --dry-run [--no-llm]
@@ -1097,7 +1097,7 @@ python "Code/Provisioning/provision_lab.py" <lab_output.json> --dry-run [--no-ll
     [--model KEY] [--library PATH] [--metrics PATH] [--run-group NAME]
 ```
 
-Built so far (#106, #108): the plan. `--dry-run` is required until #113.
+The plan (#106, #108), `--dry-run`:
 
 - `--dry-run` audits the lab, looks every asset up in the library by name or alias,
   asks the reuse judge about the rest, makes the describe-and-route call for what is
@@ -1139,23 +1139,70 @@ Built so far (#106, #108): the plan. `--dry-run` is required until #113.
   a reviewer with its `review_route` and `review_reason`, or `unplanned`) and the
   plan.
 
-Still to come (#113): the full run.
+### The full run (#113, built)
 
 ```
 python "Code/Provisioning/provision_lab.py" <lab_output.json>
-    [--library PATH] [--model KEY] [--bundle FOLDER] [--run-group NAME] [--overwrite]
-python "Code/Provisioning/provision_lab.py" --resume <run folder> [--overwrite]
+    [--model KEY] [--library PATH] [--run-group NAME] [--save]
+    [--bundle FOLDER] [--bundle-name NAME] [--panel auto|cube|panel|quad]
+    [--no-reuse] [--save-aliases]
+python "Code/Provisioning/provision_lab.py" --resume <run folder>
 ```
 
-- `--bundle` adds to an existing bundle folder (e.g. one narration made) instead of
-  starting a new one.
-- `--resume` reruns a folder with its saved settings, skipping finished assets and
-  applying reviewer choices recorded in the manifest.
-- Exit codes: **0** complete and valid; **1** incomplete, failed or invalid (resume
-  it); **2** bad input or environment; **3** complete but `needs_review`
-  (placeholders shipped).
-- One asset failing is recorded and the run continues. HTTP 401/403/404 from an LLM
-  provider stops the run. A source's errors only affect that source's candidates.
+Without `--dry-run`, the plan above is followed by each step on the same run folder,
+run as its own CLI would (their output is printed under a heading per step):
+
+1. **build** (`build_assets.py`): the builder routes. A rerun keeps what an earlier
+   run built from the same input, options and builder version (`--redo` on the
+   stepping-stone CLI builds again).
+2. **search** (`search_assets.py`): the search routes, simplifying the best match
+   over the budget (`normalize.py`); a rerun searches only what is undecided.
+3. **assemble** (`build_composites.py --from-search`): the composite routes and the
+   models search found no match for.
+4. **rewrite and bundle** (`package.py`): per asset what it became, from the steps'
+   results files; a copy of the lab rewritten by `rewrite_lab.rewrite_run` with the
+   made and found files as `provided` (they ship under the lab's own name when it is a
+   valid file name; merged names follow their target; panel text an earlier run of
+   the folder wrote is reused); 0-1 colors converted; then `<Name>Lab/` in the run
+   folder with `Models/<prefab>.glb` (every model the lab names that the headset
+   doesn't build: provided, or a non-built-in library entry such as the thin ring),
+   `Textures/<texture>.jpg` (every texture the lab names, the moon-lab maps
+   included), `CREDITS.txt` (one block per shipped file with a library record) and
+   the lab JSON; zipped and validated. A name nothing provides stays as the lab wrote
+   it: the headset shows a gray cube, and it is the only kind of file allowed to be
+   missing.
+
+What each asset became (`run.assets[].status`): `library`, `shape`, `ui`, `built`,
+`found`, `assembled` (done); `needs_review` (a composite shipped although its review
+failed); `failed`, `not_run`, `needs_simplifying` (a resume may still provide it);
+`no_match`, `unsupported` (texture `draw` / `generate`: #118), `flagged`,
+`unplanned` (placeholders, for a reviewer). Merged assets end as their target.
+
+Run status (`run.status`, beside the plan's `status`, which stays `planned`):
+`complete`; `needs_review` (placeholders or an unreviewed model shipped); `incomplete`
+(something a resume may still provide, or the panel text call failed); `invalid` (the
+rewritten lab failed its checks, the bundle failed validation, or it lacks a file
+the run thought it shipped); `failed` (stopped early). The manifest's `run` part
+also records the settings, each step's exit code, the bundle (folder, zip, shipped
+files with their source and license, placeholders, renames, credits, colors
+converted, the validation report), the rewrite, counts, LLM cost per step and one
+entry per run of the folder (`runs`).
+
+- `--save` stores what was built, found and assembled in the library (each step's
+  `--save`).
+- `--bundle FOLDER` adds to an existing bundle folder, e.g. one narration made: its
+  lab JSON (with narration's clip names) is the lab rewritten, kept the first time in
+  `<run>/bundle_source/` so a rerun rewrites the same source. The zip is written
+  beside that folder.
+- `--resume` reruns a folder with its saved settings; each step skips what it
+  decided before (no LLM call for it), so it retries only what failed or is left.
+- Exit codes: **0** complete; **1** incomplete, invalid or failed (resume it);
+  **2** bad input or environment (also a step stopping on it); **3** needs review.
+- One asset failing is recorded and the run continues. A source's errors only
+  affect that source's candidates.
+
+The smoke test (Part 13) runs it offline end to end. A live run on a wave-2 lab per
+topic and on held-out labs (#115), and a look on the headset, are still owed.
 
 ## Engineering rules (from the repo, not from JW's code)
 

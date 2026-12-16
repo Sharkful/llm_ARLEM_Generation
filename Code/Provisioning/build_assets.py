@@ -1,11 +1,11 @@
 """
 Build the assets a provisioning plan routed to a builder (#111; spec: PROVISIONING.md,
-"Builders"). A stepping stone until the full run (#113) does this itself: it reads a
-``provision_lab.py --dry-run`` manifest, runs each ``builder:<name>`` asset's builder,
+"Builders"). The full run (``provision_lab.py``, #113) runs this step; this CLI runs
+it alone: it reads a ``provision_lab.py --dry-run`` manifest, runs each ``builder:<name>`` asset's builder,
 and writes the files and a results record into the run folder.
 
     python "Code/Provisioning/build_assets.py" "Artifacts/Data/Provisioning/testing/<run>"
-        [--only NAME ...] [--save] [--library PATH]
+        [--only NAME ...] [--redo] [--save] [--library PATH]
 
 - Files: ``<run>/built/<asset name>/model.glb`` and ``thumbnail.png`` (check them by
   eye; any glTF viewer opens the GLB).
@@ -15,6 +15,9 @@ and writes the files and a results record into the run folder.
 - ``--save`` stores each built asset in the library, with the lab's name (and the names
   merged into it) as aliases, so the next dry run finds them by name. An entry that is
   already there (the same molecule built for another lab) just gains the aliases.
+- A rerun keeps what an earlier run of the folder built with the same builder, input,
+  options and builder version (its files still there) and builds only the rest;
+  ``--redo`` builds everything again.
 
 Exit codes: 0 everything built (or nothing to build); 1 something didn't build or
 couldn't be saved; 2 bad input.
@@ -59,6 +62,21 @@ def targets(manifest: dict, route=lambda r: r.startswith("builder:")) -> list[di
                       == library.name_key(a["name"])]
             out.append({**a, "merged_names": merged})
     return out
+
+
+def reusable(prev: Optional[dict], asset: dict, run_dir: Path) -> bool:
+    """True when an earlier run's record built this asset from the same request with
+    the builder's current version, and its files are still there."""
+    plan = asset["plan"]
+    if not (prev and prev.get("ok") and prev.get("builder") == plan["route"]
+            and prev.get("input") == plan.get("builder_input")
+            and (prev.get("options") or []) == (plan.get("builder_options") or [])):
+        return False
+    info = builders.get(plan["route"])
+    made_by = ((prev.get("entry") or {}).get("provenance") or {}).get("builder_version")
+    files = prev.get("files") or {}
+    return (info is not None and made_by == info.version and "model" in files
+            and all((run_dir / f).is_file() for f in files.values()))
 
 
 def build_one(asset: dict, out_root: Path, folder_name: Optional[str] = None) -> dict:
@@ -193,6 +211,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Build the assets a provisioning plan routed to a builder.")
     ap.add_argument("run", help="a provision_lab.py run folder, or its provisioning_manifest.json")
     ap.add_argument("--only", nargs="+", metavar="NAME", help="build only these assets (lab names)")
+    ap.add_argument("--redo", action="store_true",
+                    help="build again assets an earlier run of this folder already built")
     ap.add_argument("--save", action="store_true",
                     help="store what was built in the asset library, with the lab's names as aliases")
     ap.add_argument("--library", help=f"library folder (default: ${library.LIBRARY_ENV}, else "
@@ -226,18 +246,36 @@ def main(argv: Optional[list[str]] = None) -> int:
         except (library.LibraryError, OSError) as exc:
             return fail(f"--save needs an asset library: {exc}")
 
-    print(f"building {len(todo)} asset(s) routed to a builder...")
+    previous = {}
+    try:
+        earlier = json.loads((run_dir / RESULTS).read_text(encoding="utf-8"))
+        previous = {library.name_key(r["name"]): r for r in earlier.get("assets") or []}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    kept = [] if args.redo else [a for a in todo if reusable(previous.get(library.name_key(a["name"])),
+                                                              a, run_dir)]
+    kept_keys = {library.name_key(a["name"]) for a in kept}
+    print(f"building {len(todo) - len(kept)} asset(s) routed to a builder"
+          + (f" ({len(kept)} built by an earlier run kept)" if kept else "") + "...")
     results = []
-    used: set[str] = set()   # folder names, compared ignoring case (Windows)
+    used: set[str] = {Path(previous[k]["files"]["model"]).parent.name.lower() for k in kept_keys}
     for asset in todo:
-        folder = base = _folder_name(asset["name"])
-        n = 2
-        while folder.lower() in used:
-            folder, n = f"{base}_{n}", n + 1
-        used.add(folder.lower())
-        rec = build_one(asset, run_dir / "built", folder)
-        if rec["ok"] and store is not None:
-            save(store, rec)
+        key = library.name_key(asset["name"])
+        if key in kept_keys:
+            rec = {**previous[key], "merged_names": asset["merged_names"], "kept": True}
+            rec.pop("save_error", None)
+            if store is not None:
+                rec["_files"] = {role: run_dir / f for role, f in rec["files"].items()}
+                save(store, rec)
+        else:
+            folder = base = _folder_name(asset["name"])
+            n = 2
+            while folder.lower() in used:
+                folder, n = f"{base}_{n}", n + 1
+            used.add(folder.lower())
+            rec = build_one(asset, run_dir / "built", folder)
+            if rec["ok"] and store is not None:
+                save(store, rec)
         rec.pop("_files", None)
         results.append(rec)
         d = rec.get("details") or {}
@@ -246,7 +284,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             saved = rec.get("saved")
             tail = (f" -> library {saved['asset_id']}" if saved else "") + \
                    (f" (not saved: {rec['save_error']})" if rec.get("save_error") else "")
-            print(f"  built   {asset['name'][:32]:32} {rec['input']!r} -> {rec['entry']['asset_id']}"
+            print(f"  {'kept' if rec.get('kept') else 'built':7} {asset['name'][:32]:32} {rec['input']!r} -> {rec['entry']['asset_id']}"
                   f" ({what}){tail}")
         else:
             print(f"  FAILED  {asset['name'][:32]:32} {rec['input']!r}: {rec['reason']}")

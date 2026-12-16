@@ -1,7 +1,8 @@
 """
 Assemble the models a provisioning plan routed to ``composite``, and the ones search
-found no match for (#112; spec: PROVISIONING.md, "Composite"). A stepping stone until
-the full run (#113) does this itself, like ``build_assets.py`` and ``search_assets.py``.
+found no match for (#112; spec: PROVISIONING.md, "Composite"). The full run
+(``provision_lab.py`` without ``--dry-run``, #113) runs this step with ``--from-search``;
+this CLI runs it alone on a run folder, like ``build_assets.py`` and ``search_assets.py``.
 
     python "Code/Provisioning/build_composites.py" "Artifacts/Data/Provisioning/testing/<run>"
         [--only NAME ...] [--from-search] [--model KEY] [--review-model KEY]
