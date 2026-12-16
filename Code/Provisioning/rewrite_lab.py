@@ -40,6 +40,7 @@ import argparse
 import contextvars
 import copy
 import json
+import math
 import re
 import sys
 import textwrap
@@ -313,7 +314,7 @@ def text_face(scale, panel: str) -> str:
     looks along +Z), ``top`` when the lab laid the panel flat (thinnest in Y), or
     ``side`` (-X) when the board stands facing sideways (thinnest in X)."""
     sx, sy, sz = (a * b for a, b in zip(_size(scale), PANELS[panel]))
-    if sy < 0.5 * sz and sy < sx:
+    if sy < 0.5 * sz and sy <= sx:   # a tie (a rail along Z) goes to the long top face
         return "top"
     if sx < 0.5 * sz and sx < sy:
         return "side"
@@ -356,7 +357,7 @@ def fit_block(text: str, width: float, height: float, rewrap: bool) -> dict:
 
 def layout(blocks: list[dict], scale, panel: str) -> list[dict]:
     """Place text blocks (top to bottom) on a panel. Each block: {text, share, rewrap,
-    measure?}. ``measure``: (text, font size) pairs a later clip puts on this child; the
+    measure?}. ``measure``: (text, font size, wrapText) triples a later clip puts on this child; the
     child is sized so the one needing the smallest scale still fits.
     Returns per block {text, position, scale, eulerAngles?, line_height, overflow}: the
     child object's local transform under the panel. The child's scale undoes the
@@ -372,20 +373,22 @@ def layout(blocks: list[dict], scale, panel: str) -> list[dict]:
     for b in blocks:
         region = area_h * b["share"] / total
         font = b.get("font_size") or FONT_SIZE
-        fit = fit_block(b["text"], area_w, region, b["rewrap"])
+        # Text the lab marked wrapText is measured wrapped (never rewritten: see "text" below).
+        fit = fit_block(b["text"], area_w, region, b["rewrap"] or bool(b.get("wrap")))
         # The scale at which this font size gives that line height (72 pt is 1 m at scale 1).
         world = fit["line_height"] / (font / POINTS_PER_METER)
         if not b["text"].strip() and b.get("measure"):
             world = None   # an empty label: only what the clips put on it sets its size
-        for later, later_font in b.get("measure") or []:
-            later_fit = fit_block(later, area_w, region, False)
+        for later, later_font, later_wrap in b.get("measure") or []:
+            later_fit = fit_block(later, area_w, region, bool(later_wrap))
             later_world = later_fit["line_height"] / ((later_font or font) / POINTS_PER_METER)
             if world is None or later_world < world:
                 world = later_world
                 fit = {**later_fit, "line_height": later_world * font / POINTS_PER_METER}
         center = cursor - region / 2
         cursor -= region
-        out_local = dims[out_axis] / 2 + TEXT_GAP / s[out_axis]
+        # Signed, so under a panel mirrored along this axis the text stays on the same world face.
+        out_local = math.copysign(dims[out_axis] / 2 + TEXT_GAP / s[out_axis], g[out_axis])
         if face == "top":   # lying flat: the text faces up, its top away from the student
             position = [0.0, out_local, center / g[2]]
             child_scale = [world / g[0], world / g[2], world / g[1]]
@@ -528,6 +531,7 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
             if u["own_text"]:
                 source = "lab"
                 blocks = [{"text": c.get("text", ""), "share": 1.0, "rewrap": False, "component": c,
+                           "wrap": c.get("wrapText"),
                            "font_size": c.get("fontSize") or FONT_SIZE, "suffix": "Text"}
                           for c in u["own_text"]]
             elif u["clip_text"]:
@@ -547,7 +551,7 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
                 blocks = [{"text": title.title(), "share": 1.0, "rewrap": True, "suffix": "Title"}]
             if blocks and u["clip_text"]:
                 # Clip text goes to the last child: size it for the text it will carry.
-                blocks[-1]["measure"] = [(c.get("text") or "", c.get("fontSize")) for c in u["clip_text"]
+                blocks[-1]["measure"] = [(c.get("text") or "", c.get("fontSize"), c.get("wrapText")) for c in u["clip_text"]
                                          if (c.get("text") or "").strip()]
             children = []
             for b, spot in zip(blocks, layout(blocks, obj.get("scale"), panel)):
@@ -767,6 +771,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     if not source:
         return fail("the manifest names no input lab; give it with --lab")
     lab_path = Path(source) if Path(source).is_absolute() or args.lab else PROJECT_ROOT / source
+    if lab_path.resolve() == (run_dir / "rewritten" / lab_path.name).resolve():
+        return fail(f"{lab_path} is where this run writes its copy: give the original lab")
     try:
         lab = audit.load_lab(lab_path)
         names, identity = library_names(args.library)
