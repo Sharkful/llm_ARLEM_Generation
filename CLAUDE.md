@@ -432,7 +432,9 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   - Gemini `gemini-3.8-flash-tts`/`Charon`: style in `Part.speech_metadata.style`;
     raw PCM or WAV accepted, never resampled. Needs `google-genai>=2.25.0` (pinned as a
     floor in `requirements.txt`, because instructor's extra allows >=1.5.0); the CLI
-    checks it.
+    checks it. `openai` is pinned below 3: openai 3 uses httpx2 and refuses the
+    `httpx.Timeout` this client and `benchmark.py`'s GPT clients pass (moving it means the
+    #44 gates, like instructor).
   - The SDK clients never retry. Every request has a 90 s limit (`REQUEST_TIME_LIMIT`,
     raising `TTSTimeout`): a hard watchdog for OpenAI's streamed reply; for Gemini's
     one-piece reply, the SDK timeout (per wait, not a strict total) plus a server
