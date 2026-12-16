@@ -102,7 +102,7 @@ python "Code/Narration/bundle.py" validate "<Name>Lab.zip"   # --complete: every
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
-Provisioning (models and textures for labs; so far the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders and search, #106-#112, #114):
+Provisioning (models and textures for labs; so far the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders search and simplifying, #106-#112, #114, part of #113):
 
 ```bash
 # --dry-run: audit + library lookup + reuse judge + describe and route (two LLM calls); builds nothing.
@@ -121,6 +121,7 @@ python "Code/Provisioning/crystal.py" "halite NaCl" --out <folder>             #
 # auto-pick, keep the top 10 (search_results.json); --no-vision (no key), --choose NAME=RANK, --save.
 python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>"
 python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>" --choose heartPrefab=2 --save
+python "Code/Provisioning/normalize.py" <model.glb> --out <folder>   # simplify/normalize one model to check by eye (#113)
 # Assemble what a dry run routed to composite (and, with --from-search, what search found no match for):
 # an LLM part plan, built by code, reviewed by a vision call, repaired once (composite_results.json,
 # composite/<asset>/). --rebuild NAME builds an edited plan.json with no plan call; --no-review; --redo; --save.
@@ -548,8 +549,10 @@ not reused. Built so far:
   GLB, its triangle count from the file name; `SMITHSONIAN_API_KEY` only to `api.si.edu` and
   redacted from errors; three query forms, the 3D filter inside the query first). Literal-match
   sources try phrases, then single meaningful words. Models over the triangle budget but under
-  10x are kept and marked; a best match that is only over budget is `needs_simplifying` (pending
-  for #113), not dropped; `--max-triangles` overrides the budget for a run. Per asset: up to 30 hits, dropped by
+  10x are kept and marked; the best match over budget is simplified (`normalize.py`) and looked at
+  again by one vision call (`SimplifiedCheck`, source picture vs `simplified.png`), which can refuse it;
+  without pymeshlab it stays `needs_simplifying` and a rerun picks it from the saved ranking;
+  `--max-triangles` overrides the budget for a run. Per asset: up to 30 hits, dropped by
   license / format / budget (counted), a text pass, then one vision call (`CandidateRanking`; images
   through `llm.TrackedLLM`) ranks the thumbnails; the best that fits is fetched, unit-cube scaled and
   budget-checked, else `no_match`. `search_results.json` keeps the ranked top 10 and who chose
@@ -577,9 +580,16 @@ not reused. Built so far:
   `builder_version` and the plan hash as `record_id`; a `needs_review` model is saved only when
   `--only` names it and an earlier run built it (marked reviewed). Project-made models are stored as CC0-1.0 (an assumption
   the owner still has to confirm).
+- **`normalize.py`** (#113): one step for every model the headset gets: simplify if over the
+  triangle budget (pymeshlab quadric edge collapse, keeping texture coordinates, vertex/face colors
+  and shared meshes; up to three passes from the original, never over), textures within 2048 px
+  (opaque ones as JPEG), unit cube, GLB checked with `bundle.inspect_glb`, a picture; each step a
+  provenance `modifications` line. pymeshlab is in `requirements.txt` (Linux also needs
+  `libopengl0` and `libglu1-mesa`); without it, models over budget are reported, never shipped.
 - **`render.py`**: the shared matplotlib renderer (painter's order, right-handed views, never
-  mirrored): `draw()` with the named views `front` / `side` / `top` / `three_quarter`, and the
-  molecule builder's `draw_thumbnail()` / `main_axes()`.
+  mirrored): `draw()` with the named views `front` / `side` / `top` / `three_quarter` (per-face
+  colors from a texture, vertex or face colors, or the material), and the molecule builder's
+  `draw_thumbnail()` / `main_axes()`.
 - **`reuse.py`** (#108): the reuse judge, run before routing on assets with no name or alias
   hit. One LLM call per lab (`ReusePlan`) over a shortlist of reusable entries (whole library
   up to 200, else per-asset word matches): `reuse` an entry of the same kind (a model may add
@@ -604,7 +614,8 @@ not reused. Built so far:
   PubChem, the structure builders against a mock PDB and COD, search against mock Poly Haven / GitHub / NASA servers with a fake vision
   ranker, the composite builder with a fake plan and review LLM plus the real client
   against a mock Anthropic server, and the shapes, their seeding and the lab rewrite with a fake
-  text writer, on every wave-2 lab; never the real library).
+  text writer, on every wave-2 lab, and normalizing (simplify with textures, colors and instancing;
+  search's simplify step and its vision check); never the real library).
 
 
 

@@ -104,6 +104,35 @@ def draw_thumbnail(scene, dest: Path, points=None) -> None:
     draw(scene, dest, view)
 
 
+def face_colors(geom):
+    """Each triangle's RGBA (0-1): its texture's color at the triangle's center times the
+    material color, else its vertex colors (averaged) or face color, else the material
+    color. A mesh with one material color gives exactly that color on every triangle."""
+    import numpy as np
+    vis = geom.visual
+    n = len(geom.faces)
+    kind = getattr(vis, "kind", None)
+    if kind == "vertex":
+        return np.asarray(vis.vertex_colors, dtype=float)[geom.faces].mean(axis=1) / 255.0
+    if kind == "face":
+        return np.asarray(vis.face_colors, dtype=float)[:n] / 255.0
+    mat = getattr(vis, "material", None)
+    factor = getattr(mat, "baseColorFactor", None)
+    if factor is None:
+        factor = getattr(mat, "diffuse", None)
+    # trimesh keeps material colors as 0-255 integers
+    base = np.asarray(factor, dtype=float) / 255.0 if factor is not None else np.ones(4)
+    img = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
+    uv = getattr(vis, "uv", None)
+    if img is not None and uv is not None and len(uv) == len(geom.vertices):
+        pixels = np.asarray(img.convert("RGBA"), dtype=float) / 255.0
+        h, w = pixels.shape[:2]
+        center = np.asarray(uv, dtype=float)[geom.faces].mean(axis=1) % 1.0
+        x = np.clip((center[:, 0] * w).astype(int), 0, w - 1)
+        y = np.clip(((1.0 - center[:, 1]) * h).astype(int), 0, h - 1)
+        return pixels[y, x] * base
+    return np.tile(base, (n, 1))
+
 def draw(scene, dest: Path, view, pixels: int = 256) -> None:
     """One ``pixels`` x ``pixels`` PNG of the scene from ``view`` (a 3x3 rotation; rows:
     screen right, screen up, toward the viewer), on white, framed on what is drawn."""
@@ -117,18 +146,17 @@ def draw(scene, dest: Path, view, pixels: int = 256) -> None:
     light = _unit(LIGHT)
     polys, faces_rgba, depth = [], [], []
     for geom in scene.geometry.values():
-        mat = geom.visual.material
-        base = np.asarray(mat.baseColorFactor, dtype=float) / 255.0
+        rgba = face_colors(geom)
         verts = geom.vertices @ view.T
         tris = verts[geom.faces]
         normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
         norms = np.linalg.norm(normals, axis=1, keepdims=True)
         normals = normals / np.where(norms > 0, norms, 1)
-        keep = normals[:, 2] > 0 if base[3] >= 1 else np.ones(len(tris), dtype=bool)
+        keep = (normals[:, 2] > 0) | (rgba[:, 3] < 1)   # back faces show only through see-through ones
         shade = 0.35 + 0.65 * np.clip(normals @ light, 0, 1)
-        for tri, s in zip(tris[keep], shade[keep]):
+        for tri, s, c in zip(tris[keep], shade[keep], rgba[keep]):
             polys.append(tri[:, :2])
-            faces_rgba.append((*(base[:3] * s), base[3]))
+            faces_rgba.append((*(c[:3] * s), c[3]))
             depth.append(tri[:, 2].mean())
     order = np.argsort(depth)
     fig = plt.figure(figsize=(pixels / 100, pixels / 100), dpi=100)

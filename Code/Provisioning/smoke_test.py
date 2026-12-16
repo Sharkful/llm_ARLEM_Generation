@@ -69,9 +69,17 @@ library and alias hits, a textured shape, the panel keeping its name, scale, col
 components, text children, clip text moved, a panel lying flat, --no-llm, a failed call,
 exit codes), then every wave-2 lab with a rule-made plan.
 
+Part 12: normalizing models (#113): instanced meshes counting twice, a model within the
+budget (texture resized to 2048 px and stored as JPEG, material name kept, unit cube, a
+valid GLB, byte-identical), over the budget without simplifying, and with pymeshlab a
+textured model and a vertex-colored, instanced one simplified within the budget, keeping
+texture coordinates, material, colors and instancing. Part 7 also covers search's
+simplify step: a model left over the budget simplified on a rerun, the vision check that
+accepts or refuses it, and a reviewer's --choose.
+
 Requires the project venv (pydantic, Pillow; Part 5 also anthropic and instructor;
 Parts 6 and 7 trimesh and matplotlib; Part 8 also manifold3d, scikit-image and shapely;
-Part 9 also gemmi).
+Part 9 also gemmi; Part 12 pymeshlab, skipped with a note without it).
 Exit code 1 on any failure.
 """
 
@@ -1966,6 +1974,11 @@ def part7(tmp: Path) -> None:
     def ranker(response_model, messages, max_retries):
         seen["calls"] += 1
         content = messages[0]["content"]
+        if response_model is S.SimplifiedCheck:   # the look at a simplified model (#113)
+            seen.setdefault("checks", []).append(content)
+            return response_model.model_validate({"still_fits": seen.get("still_fits", True),
+                                                  "reason": "the shape survived" if seen.get("still_fits", True)
+                                                  else "it melted"})
         seen["prompts"].append(content)
         names = [re.match(r"Candidate (\d+): (.+?) \(from", c).groups() for c in content
                  if isinstance(c, str) and c.startswith("Candidate ")]
@@ -2055,11 +2068,16 @@ def part7(tmp: Path) -> None:
         check(code == 2, "--choose for an asset with no saved ranking -> exit 2")
         kept_glb = run_dir / h["files"]["model"]
         before = kept_glb.read_bytes()
+        import normalize as norm
+        real_available = norm.simplify_available
+        no_pymeshlab = lambda: "pymeshlab isn't installed (a test)"  # noqa: E731
         lib.MAX_MODEL_TRIANGLES = 100   # the 320-triangle heart (rank 1) now fails its check
+        norm.simplify_available = no_pymeshlab   # ...as it can't be simplified on this machine
         try:
             code, text, by, res = run("--choose", "heartPrefab=1", call_fn=None)
         finally:
             lib.MAX_MODEL_TRIANGLES = saved[-1]
+            norm.simplify_available = real_available
         h = by["heartPrefab"]
         check(h["status"] == "found" and h["chosen"]["by"] == "reviewer" and "choose_error" in h
               and kept_glb.is_file() and kept_glb.read_bytes() == before
@@ -2099,14 +2117,68 @@ def part7(tmp: Path) -> None:
 
         saved_budget = lib.MAX_MODEL_TRIANGLES
         lib.MAX_MODEL_TRIANGLES = 100
+        norm.simplify_available = no_pymeshlab
         try:
             code, text, by, res = run("--only", "heartPrefab", "--redo")
         finally:
             lib.MAX_MODEL_TRIANGLES = saved_budget
+            norm.simplify_available = real_available
         h = by["heartPrefab"]
         check(h["status"] == "needs_simplifying" and h["pending"] == {"rank": 1} and h["fetch_errors"][0]["over_budget"]
-              and "simplifying (#113)" in h["reason"] and "SIMPLIFY" in text,
-              "the best match over the triangle budget is kept for the simplify step, not failed")
+              and "a rerun with pymeshlab" in h["reason"] and "SIMPLIFY" in text,
+              "without pymeshlab, the best match over the triangle budget is kept for simplifying, not failed")
+
+        # The simplify step (#113): pymeshlab installed, the same 100-triangle budget.
+        found_glb = run_dir / "found" / "heartPrefab" / lib.ROLE_FILES["model"]
+        calls, hits = seen["calls"], len(srv.hits)
+        lib.MAX_MODEL_TRIANGLES = 100
+        try:
+            code, text, by, res = run("--only", "heartPrefab")
+        finally:
+            lib.MAX_MODEL_TRIANGLES = saved_budget
+        h = by["heartPrefab"]
+        mods = h.get("entry", {}).get("provenance", {}).get("modifications", [])
+        check(h["status"] == "found" and h["chosen"] == {"rank": 1, "by": "auto"}
+              and h["simplified"]["from"] == 320 and h["simplified"]["to"] <= 100
+              and h["entry"]["triangles"] == h["simplified"]["to"]
+              and h["simplified"]["check"] == {"by": "vision", "still_fits": True, "reason": "the shape survived"}
+              and (run_dir / h["simplified"]["render"]).is_file()
+              and any(m.startswith("simplified from 320 to") for m in mods)
+              and "picked again" in text and "simplified 320 ->" in text
+              and seen["calls"] == calls + 1 and "pending" not in h and "fetch_errors" not in h
+              and not any("/ph/search" in x or "/ph/assets" in x for x in srv.hits[hits:]),
+              "a rerun simplifies what was left over the budget, from the saved ranking: one vision check, no search")
+        prompt = seen["checks"][-1]
+        check(any(isinstance(x, str) and "from 320 to" in x and "must be right" in x for x in prompt)
+              and sum(isinstance(x, Path) for x in prompt) == 2,
+              "the check sees the asset, the triangle counts, the source's picture and the render")
+        glb_info = __import__("bundle").inspect_glb(found_glb.read_bytes())
+        check(glb_info[0]["triangles"] <= 100 and not glb_info[1],
+              "the simplified GLB passes the headset validator's reader, within the budget")
+        before = found_glb.read_bytes()
+        seen["still_fits"] = False
+        lib.MAX_MODEL_TRIANGLES = 100
+        try:
+            code, text, by, res = run("--only", "heartPrefab", "--redo")
+        finally:
+            lib.MAX_MODEL_TRIANGLES = saved_budget
+            seen["still_fits"] = True
+        h = by["heartPrefab"]
+        check(h["status"] == "failed" and found_glb.read_bytes() == before
+              and all("no longer looks right: it melted" in t["error"] for t in h["fetch_errors"])
+              and len(h["simplify_checks"]) == len(h["fetch_errors"])
+              and not any(c["still_fits"] for c in h["simplify_checks"]),
+              "a simplified model the check refuses fails that candidate; the earlier files stay")
+        calls = seen["calls"]
+        lib.MAX_MODEL_TRIANGLES = 100
+        try:
+            code, text, by, res = run("--choose", "heartPrefab=1", call_fn=None)
+        finally:
+            lib.MAX_MODEL_TRIANGLES = saved_budget
+        h = by["heartPrefab"]
+        check(h["status"] == "found" and h["simplified"]["check"] == {"by": "reviewer"}
+              and h["simplified"]["to"] <= 100 and seen["calls"] == calls,
+              "a reviewer's --choose of a model over the budget is simplified, with no vision check")
 
         acg = src.SOURCES["ambientcg"].search(["red brick"], "texture")
         check([c.id for c in acg] == ["Bricks090"] and acg[0].format == "jpg" and acg[0].mapping == "tileable"
@@ -3789,6 +3861,96 @@ def part11(tmp: Path) -> None:
           f"({panels} panels, {shaped} shape objects, by a rule-made plan)")
 
 
+def part12(tmp: Path) -> None:
+    """The normalize step (#113): simplify (pymeshlab), textures, unit cube, GLB."""
+    print("\nPart 12: normalizing models (#113)")
+    import numpy as np
+    import trimesh
+    from PIL import Image
+    import normalize as norm
+    sys.path.insert(0, str(ROOT / "Code" / "Narration"))
+    import bundle
+    why = norm.simplify_available()
+    if why:
+        print(f"  skip {why}: simplifying wasn't exercised")
+    folder = tmp / "normalize"
+    folder.mkdir()
+
+    # A textured sphere: 4096 px texture, a named material, ~20k triangles.
+    sphere = trimesh.creation.uv_sphere(radius=2.0, count=[100, 100])
+    v = sphere.vertices / 2.0
+    uv = np.column_stack([0.5 + np.arctan2(v[:, 1], v[:, 0]) / (2 * np.pi),
+                          0.5 + np.arcsin(np.clip(v[:, 2], -1, 1)) / np.pi])
+    grid = (np.indices((64, 64)).sum(axis=0) % 2 * 200 + 30).astype("uint8")
+    img = Image.fromarray(np.stack([grid, grid // 2, 255 - grid], -1)).resize((4096, 4096), Image.NEAREST)
+    mat = trimesh.visual.material.PBRMaterial(name="skin", baseColorTexture=img)
+    sphere.visual = trimesh.visual.TextureVisuals(uv=uv, material=mat)
+    src = folder / "textured.glb"
+    trimesh.Scene(sphere).export(src)
+    before = norm.triangle_count(norm.load(src))
+    # Two copies of one vertex-colored mesh (instancing counts twice).
+    ico = trimesh.creation.icosphere(subdivisions=5)
+    ico.visual.vertex_colors = np.column_stack([(ico.vertices[:, :3] * 127 + 128).astype("uint8"),
+                                                np.full(len(ico.vertices), 255, "uint8")])
+    scene = trimesh.Scene()
+    scene.add_geometry(ico, node_name="a", geom_name="ico")
+    scene.graph.update(frame_from=scene.graph.base_frame, frame_to="b", geometry="ico",
+                       matrix=trimesh.transformations.translation_matrix([3, 0, 0]))
+    inst = folder / "instanced.glb"
+    scene.export(inst)
+    check(norm.uses(norm.load(inst)) == {"ico": 2} and norm.triangle_count(norm.load(inst)) == 2 * len(ico.faces),
+          "a mesh used by two nodes counts twice toward the budget")
+
+    out = folder / "small"
+    got = norm.normalize_model(src, out, max_triangles=before + 10, max_side=2048)
+    info, problems = bundle.inspect_glb((out / "model.glb").read_bytes())
+    check(not got["simplified"] and got["triangles"] == before and max(got["bounds"]) == 1.0
+          and any("2048" in m for m in got["modifications"]) and not problems
+          and (out / "thumbnail.png").is_file(),
+          "a model within the budget is not simplified; its 4096 px texture is resized to 2048, unit cube, valid GLB")
+    glb = trimesh.load(out / "model.glb", force="scene")
+    tex = [g.visual.material for g in glb.geometry.values()][0]
+    check(tex.name == "skin" and tex.baseColorTexture.size == (2048, 2048)
+          and tex.baseColorTexture.format == "JPEG",
+          "the material keeps its name; an opaque texture is stored as JPEG")
+    check(norm.normalize_model(src, folder / "again", max_triangles=before + 10, max_side=2048)["triangles"] == before
+          and (folder / "again" / "model.glb").read_bytes() == (out / "model.glb").read_bytes(),
+          "byte-identical for the same input")
+
+    try:
+        norm.normalize_model(src, folder / "refused", max_triangles=1000, simplify=False)
+        refused = None
+    except norm.OverBudgetError as exc:
+        refused = str(exc)
+    check(refused and str(before) in refused and not (folder / "refused" / "model.glb").exists(),
+          "over the budget without simplifying -> OverBudgetError, nothing written")
+    if why:
+        return
+    budget = 3000
+    out = folder / "simplified"
+    got = norm.normalize_model(src, out, max_triangles=budget, max_side=2048)
+    glb = trimesh.load(out / "model.glb", force="scene")
+    geom = list(glb.geometry.values())[0]
+    info, problems = bundle.inspect_glb((out / "model.glb").read_bytes())
+    check(got["simplified"] and got["triangles_before"] == before and budget * 0.5 < got["triangles"] <= budget
+          and info["triangles"] == got["triangles"] and not problems
+          and any(m.startswith(f"simplified from {before} to") and "texture coordinates" in m
+                  for m in got["modifications"]),
+          f"a textured model is simplified with its texture coordinates ({before} -> {got['triangles']})")
+    check(isinstance(geom.visual, trimesh.visual.TextureVisuals) and geom.visual.uv is not None
+          and geom.visual.material.name == "skin" and len(geom.visual.uv) == len(geom.vertices)
+          and 0 <= geom.visual.uv.min() and geom.visual.uv.max() <= 1,
+          "...and keeps its texture, material name and a texture coordinate per vertex")
+    out = folder / "colors"
+    got = norm.normalize_model(inst, out, max_triangles=4000)
+    glb = trimesh.load(out / "model.glb", force="scene")
+    geom = list(glb.geometry.values())[0]
+    cols = geom.visual.vertex_colors[:, :3].astype(float)
+    check(got["simplified"] and got["triangles"] <= 4000 and norm.uses(glb) == {next(iter(glb.geometry)): 2}
+          and cols.std() > 20 and len(np.unique(cols, axis=0)) > 50,
+          "vertex colors survive simplifying, and both nodes still share one mesh")
+
+
 def main() -> int:
     saved_env = os.environ.pop(lib.LIBRARY_ENV, None)
     tmp = Path(tempfile.mkdtemp(prefix="provisioning_smoke_"))
@@ -3804,6 +3966,7 @@ def main() -> int:
         part9(tmp)
         part10(tmp)
         part11(tmp)
+        part12(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         if saved_env is not None:

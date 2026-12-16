@@ -22,13 +22,18 @@ Per asset:
 4. **One vision call** (``CandidateRanking``) ranks their thumbnails against the
    plan's description and must-be-right facts: best first, fits or not, one-line reason
    each. Every shown candidate is ranked exactly once (one reask for all problems).
-5. **Auto-pick** the best candidate that fits, fetch it, convert (glTF to GLB; a
-   texture to JPG within ``library.MAX_TEXTURE_SIDE``), center it and scale it to a
-   unit cube, and check the triangle budget; if that fails, the next one that fits
-   (up to ``FETCH_TRIES``). If the best that fits is only over the triangle budget:
-   ``needs_simplifying``, with that candidate kept as ``pending`` for the simplify step
-   (#113). None fits: ``no_match`` (``build_composites.py --from-search``, #112, or a reviewer takes over). ``--no-vision`` ranks by text only and picks nothing
-   (``needs_review``).
+5. **Auto-pick** the best candidate that fits, fetch it and normalize it
+   (``normalize.py``: glTF to GLB, textures within ``library.MAX_TEXTURE_SIDE``,
+   centered and scaled to a unit cube); a texture becomes a JPG within that size. A
+   model over the triangle budget is **simplified** (#113), and one more vision call
+   (``SimplifiedCheck``) compares the source's picture with a render of the simplified
+   model before it is accepted; a model that no longer looks right fails that
+   candidate. If that fails, the next one that fits (up to ``FETCH_TRIES``), in rank
+   order. Without pymeshlab, a best match over the budget is left
+   ``needs_simplifying`` (``pending``), and a rerun with pymeshlab picks it up from the
+   saved ranking with no new search. None fits: ``no_match`` (``build_composites.py
+   --from-search``, #112, or a reviewer takes over). ``--no-vision`` ranks by text only
+   and picks nothing (``needs_review``).
 
 Output, in the run folder: ``search_results.json`` (rewritten after every asset: the
 top 10 with thumbnails, links, licenses, authors, fits and reasons; what was dropped;
@@ -66,6 +71,7 @@ if str(HERE) not in sys.path:
 import build_assets  # noqa: E402
 import library  # noqa: E402
 import llm  # noqa: E402
+import normalize  # noqa: E402
 import sources  # noqa: E402
 from routing import strict_schema  # noqa: E402
 
@@ -82,7 +88,10 @@ SIMPLIFY_CEILING = 10
 
 
 class OverBudget(sources.SourceError):
-    """The model is over the triangle budget: usable once simplified (#113)."""
+    """The model is over the triangle budget and couldn't be simplified here (#113)."""
+
+
+RENDER = "simplified.png"   # beside a simplified model: what the vision check and a reviewer see
 
 FORMATS = {"model": ("glb", "gltf"), "texture": ("jpg", "jpeg", "png")}
 
@@ -237,6 +246,53 @@ CANDIDATES ({len(cands)})"""]
     return parts
 
 
+class SimplifiedCheck(BaseModel):
+    model_config = ConfigDict(json_schema_extra=strict_schema(set()))
+    still_fits: bool = Field(False, description="True only if the simplified model still clearly "
+                                                "shows this asset as described, usable in the lab.")
+    reason: str = Field("", description="One sentence a reviewer can check.")
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not self.reason.strip():
+            raise ValueError("Give a reason: one sentence a reviewer can check.")
+        return self
+
+
+def build_simplified_prompt(asset: dict, cand: sources.Candidate, source_picture: Optional[Path],
+                            render: Path, before: int, after: int) -> list:
+    """The asset, the source's own picture (if any) and a render of the simplified model."""
+    plan = asset.get("plan") or {}
+    facts = "\n".join(f"- {f}" for f in plan.get("must_be_right") or []) or "- (none given)"
+    parts: list = [f"""A 3D model for an augmented-reality science lab on a headset was found in a free \
+library and had too many triangles, so it was simplified from {before} to {after} triangles. Judge \
+whether the simplified model is still usable.
+
+THE ASSET
+name in the lab: {asset['name']}
+form: {plan.get('form', '')}
+what it should look like: {plan.get('description', '')}
+must be right:
+{facts}
+
+THE MODEL: {cand.name} (from {cand.source})
+
+RULES
+- still_fits = true only if the simplified model still clearly shows this asset, with what must be \
+right still visible: not melted, torn, full of holes or missing parts.
+- The render is plain: each triangle is drawn in one color sampled from its texture, with simple \
+lighting, so it looks flatter and blockier than the real model will. Judge the shape and the parts, \
+not the rendering quality.
+- When unsure, still_fits = false: a reviewer can still choose it.
+- reason: one sentence a reviewer can check."""]
+    if source_picture is not None and source_picture.is_file():
+        parts += ["Picture 1: the library's own picture of the original model.", source_picture,
+                  "Picture 2: a render of the simplified model.", render]
+    else:
+        parts += ["The library has no picture of the original. A render of the simplified model:", render]
+    return parts
+
+
 # ── Fetch the chosen candidate ────────────────────────────────────────
 
 
@@ -244,9 +300,13 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_") or "asset"
 
 
-def prepare(cand: sources.Candidate, asset: dict, work: Path, out: Path, thumb: Optional[Path]) -> dict:
+def prepare(cand: sources.Candidate, asset: dict, work: Path, out: Path, thumb: Optional[Path],
+            simplify: bool = False, check=None) -> dict:
     """Fetch, convert and check the candidate; write ``out/<role file>`` (and its
-    thumbnail). Returns the library entry fields and files. Raises ``SourceError``."""
+    thumbnail). Returns the library entry fields and files. Raises ``SourceError``.
+    ``simplify`` lets a model over the triangle budget be simplified (else
+    ``OverBudget``). ``check(result, staging)`` runs before the result replaces an
+    earlier pick, and refuses it by raising ``SourceError``."""
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -256,44 +316,48 @@ def prepare(cand: sources.Candidate, asset: dict, work: Path, out: Path, thumb: 
         shutil.rmtree(out)
     out.mkdir(parents=True)
     try:
-        result = _prepare_files(cand, asset, main, out, thumb)
+        result = _prepare_files(cand, asset, main, out, thumb, simplify)
+        if check is not None:
+            check(result, out)
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)
         raise
     build_assets.swap_in(out, final)   # the earlier pick comes back if this fails
     shutil.rmtree(work, ignore_errors=True)
     result["files"] = {role: final / p.name for role, p in result["files"].items()}
+    if result.get("simplified"):
+        result["simplified"]["render"] = final / RENDER
     return result
 
 
-def _prepare_files(cand: sources.Candidate, asset: dict, main: Path, out: Path, thumb: Optional[Path]) -> dict:
+def _prepare_files(cand: sources.Candidate, asset: dict, main: Path, out: Path, thumb: Optional[Path],
+                   simplify: bool = False) -> dict:
     """Convert and check ``main`` into ``out`` (prepare's staging folder)."""
     files: dict[str, Path] = {}
     entry: dict = {}
     mods = []
+    simplified = None
     if asset["kind"] == "model":
         try:
-            import trimesh
-            scene = trimesh.load(main, force="scene")
-            lo, hi = scene.bounds
-        except Exception as exc:   # an unreadable file fails this candidate only
-            raise sources.SourceError(f"the model couldn't be read ({type(exc).__name__}: {exc})") from exc
-        size = float((hi - lo).max())
-        if size <= 0:
-            raise sources.SourceError("the model has no size")
-        triangles = int(sum(len(m.faces) for m in scene.dump()))
-        if triangles > library.MAX_MODEL_TRIANGLES:
-            raise OverBudget(f"the model has {triangles} triangles, more than the budget of "
-                             f"{library.MAX_MODEL_TRIANGLES}; simplifying (#113) will make it usable")
-        scene.apply_transform(trimesh.transformations.scale_matrix(1.0 / size)
-                              @ trimesh.transformations.translation_matrix(-(lo + hi) / 2))
-        lo, hi = scene.bounds
-        files["model"] = out / library.ROLE_FILES["model"]
-        files["model"].write_bytes(scene.export(file_type="glb"))
+            got = normalize.normalize_model(main, out, simplify=simplify, picture_name=RENDER)
+        except normalize.OverBudgetError as exc:
+            raise OverBudget(str(exc)) from exc
+        except Exception as exc:   # an unreadable or unfixable file fails this candidate only
+            msg = str(exc) if isinstance(exc, normalize.NormalizeError) else f"{type(exc).__name__}: {exc}"
+            raise sources.SourceError(f"the model couldn't be used ({msg})") from exc
+        files["model"] = got["files"]["model"]
         if main.suffix.lower() != ".glb":
             mods.append("converted from glTF to GLB")
-        mods.append("centered and scaled to fit a unit cube")
-        entry.update(bounds=[round(float(x), 6) for x in (hi - lo)], triangles=triangles)
+        mods += got["modifications"]
+        entry.update(bounds=got["bounds"], triangles=got["triangles"])
+        render = got["files"]["picture"]
+        if got["simplified"]:
+            simplified = {"from": got["triangles_before"], "to": got["triangles"]}
+        if not (thumb and thumb.is_file()):   # no picture from the source: the render is the thumbnail
+            files["thumbnail"] = out / library.ROLE_FILES["thumbnail"]
+            shutil.copyfile(render, files["thumbnail"])
+        if not got["simplified"]:
+            render.unlink(missing_ok=True)   # kept only beside a simplified model
     else:
         from PIL import Image
         try:
@@ -332,7 +396,7 @@ def _prepare_files(cand: sources.Candidate, asset: dict, main: Path, out: Path, 
             "modifications": mods, "notes": cand.notes or None,
         },
     })
-    return {"entry": entry, "files": files}
+    return {"entry": entry, "files": files, "simplified": simplified}
 
 
 # ── One asset ─────────────────────────────────────────────────────────
@@ -390,53 +454,111 @@ def search_one(asset: dict, run_dir: Path, folder: str, chosen_sources, run_llm)
     if run_llm is None:
         rec.update(status="needs_review", reason="ranked by text only (--no-vision); a reviewer chooses")
         return rec
-    tries = []
     fitting = [(r, c) for r, (c, fits, _) in zip(rec["ranked"], order) if fits]
-    # Known to be over the budget (a source's triangle count): never downloaded here, and
-    # never using up a try that an in-budget candidate further down could have.
-    known_over = [r["rank"] for r, c in fitting if r["needs_simplifying"]]
+    return pick(rec, asset, run_dir, folder, fitting, run_llm)
+
+
+def _simplified_check(asset: dict, cand: sources.Candidate, rank: int, picture: Optional[Path],
+                      run_llm, rec: dict):
+    """prepare's check: a simplified model is accepted only if one vision call says it
+    still shows the asset (the source's picture beside a render of the result)."""
+    def check(result: dict, staging: Path) -> None:
+        simplified = result.get("simplified")
+        if not simplified:
+            return
+        prompt = build_simplified_prompt(asset, cand, picture, staging / RENDER,
+                                         simplified["from"], simplified["to"])
+        verdict, call = run_llm.call(SimplifiedCheck, prompt)
+        rec.setdefault("simplify_checks", []).append({"rank": rank, **call})
+        if verdict is None:
+            raise sources.SourceError("the vision check of the simplified model failed")
+        simplified["check"] = {"by": "vision", "still_fits": verdict.still_fits, "reason": verdict.reason}
+        rec["simplify_checks"][-1].update(still_fits=verdict.still_fits, reason=verdict.reason)
+        if not verdict.still_fits:
+            raise sources.SourceError(f"simplified from {simplified['from']} to {simplified['to']} "
+                                      f"triangles, it no longer looks right: {verdict.reason}")
+    return check
+
+
+def _accept(rec: dict, got: dict, rank: int, by: str, run_dir: Path) -> None:
+    rec.update(status="found", chosen={"rank": rank, "by": by}, entry=got["entry"],
+               files={k: _rel(v, run_dir) for k, v in got["files"].items()}, _files=got["files"])
+    for stale in ("pending", "reason", "simplified"):
+        rec.pop(stale, None)
+    if got.get("simplified"):
+        s = dict(got["simplified"])
+        s["render"] = _rel(s["render"], run_dir)
+        s.setdefault("check", {"by": by})
+        rec["simplified"] = s
+
+
+def pick(rec: dict, asset: dict, run_dir: Path, folder: str, fitting: list, run_llm) -> dict:
+    """Fetch the best of ``fitting`` (``(ranked row, candidate)`` pairs that fit, best
+    first) that passes, up to ``FETCH_TRIES``; a model over the budget is simplified and
+    re-checked. Without pymeshlab, a best match over the budget is left
+    ``needs_simplifying``."""
+    cannot_simplify = normalize.simplify_available()
+    tries, known_over = [], []
+    rec["status"] = "no_match"
+    rec.pop("fetch_errors", None)
     for r, c in fitting:
-        if r["needs_simplifying"]:
-            continue
         if len(tries) >= FETCH_TRIES:
             break
+        # Known to be over the budget (a source's triangle count) with no way to simplify:
+        # never downloaded, and never using up a try an in-budget candidate could have.
+        if r["needs_simplifying"] and cannot_simplify:
+            known_over.append(r["rank"])
+            continue
+        picture = run_dir / r["thumbnail"] if r.get("thumbnail") else None
         try:
             got = prepare(c, asset, run_dir / "search" / folder / "fetch", run_dir / "found" / folder,
-                          thumbs.get(c.key))
+                          picture, simplify=not cannot_simplify,
+                          check=_simplified_check(asset, c, r["rank"], picture, run_llm, rec))
         except Exception as exc:   # anything wrong with this candidate fails it, not the run
             msg = str(exc) if isinstance(exc, sources.SourceError) else f"{type(exc).__name__}: {exc}"
             tries.append({"rank": r["rank"], "error": msg, "over_budget": isinstance(exc, OverBudget)})
             continue
-        rec.update(status="found", chosen={"rank": r["rank"], "by": "auto"}, entry=got["entry"],
-                   files={k: _rel(v, run_dir) for k, v in got["files"].items()}, _files=got["files"])
+        _accept(rec, got, r["rank"], "auto", run_dir)
         break
     if tries:
         rec["fetch_errors"] = tries
     if rec["status"] != "found":
         over = sorted(known_over + [t["rank"] for t in tries if t["over_budget"]])
-        if over:   # kept for the simplify step: the best match that fits, over the budget
+        if over:   # kept for when pymeshlab can simplify it: the best match that fits, over the budget
             rec.update(status="needs_simplifying", pending={"rank": over[0]},
                        reason=f"the best match that fits is over the triangle budget of "
-                              f"{library.MAX_MODEL_TRIANGLES}; simplifying (#113) will make it usable")
+                              f"{library.MAX_MODEL_TRIANGLES}, and {cannot_simplify}; a rerun "
+                              "with pymeshlab simplifies it")
         else:
-            rec["reason"] = ("no candidate fits" if not any(f for _, f, _ in order)
+            rec["reason"] = ("no candidate fits" if not fitting
                              else "every candidate that fits failed to fetch or check")
             rec["status"] = "no_match" if not tries else "failed"
     return rec
 
 
+def _candidate(row: dict) -> sources.Candidate:
+    return sources.Candidate(**{k: row[k] for k in sources.Candidate.__dataclass_fields__ if k in row})
+
+
+def retry_pending(rec: dict, asset: dict, run_dir: Path, folder: str, run_llm) -> dict:
+    """An asset left ``needs_simplifying``: pick again from its saved ranking (the
+    candidates that fit, in rank order), simplifying now. No new search."""
+    rec = dict(rec)
+    fitting = [(r, _candidate(r)) for r in rec.get("ranked") or [] if r.get("fits")]
+    return pick(rec, asset, run_dir, folder, fitting, run_llm)
+
+
 def choose(rec: dict, rank: int, run_dir: Path, folder: str, asset: dict) -> dict:
     """A reviewer's choice from the saved ranking: no new search, no LLM call."""
-    pick = next((r for r in rec.get("ranked") or [] if r["rank"] == rank), None)
-    if pick is None:
+    row = next((r for r in rec.get("ranked") or [] if r["rank"] == rank), None)
+    if row is None:
         raise ValueError(f"{rec['name']} has no candidate ranked {rank}")
-    fields = {k: pick[k] for k in sources.Candidate.__dataclass_fields__ if k in pick}
-    cand = sources.Candidate(**fields)
-    thumb = run_dir / pick["thumbnail"] if pick.get("thumbnail") else None
-    got = prepare(cand, asset, run_dir / "search" / folder / "fetch", run_dir / "found" / folder, thumb)
-    rec.update(status="found", chosen={"rank": rank, "by": "reviewer"}, entry=got["entry"],
-               files={k: _rel(v, run_dir) for k, v in got["files"].items()}, _files=got["files"])
-    rec.pop("reason", None)
+    thumb = run_dir / row["thumbnail"] if row.get("thumbnail") else None
+    # A reviewer's choice is simplified when it needs to be, with no vision check: they chose it.
+    got = prepare(_candidate(row), asset, run_dir / "search" / folder / "fetch", run_dir / "found" / folder,
+                  thumb, simplify=True)
+    _accept(rec, got, rank, "reviewer", run_dir)
+    rec.pop("fetch_errors", None)
     return rec
 
 
@@ -461,8 +583,10 @@ def _line(rec: dict) -> str:
     if rec["status"] == "found":
         c = next(r for r in rec["ranked"] if r["rank"] == rec["chosen"]["rank"])
         saved = rec.get("saved")
+        simp = rec.get("simplified")
         return (f"  found   {name:32} {c['source']}:{c['name']} (rank {c['rank']} of {len(rec['ranked'])}, "
-                f"{c['license']}, by {rec['chosen']['by']})"
+                f"{c['license']}, by {rec['chosen']['by']}"
+                + (f"; simplified {simp['from']} -> {simp['to']} triangles" if simp else "") + ")"
                 + (f" -> library {saved['asset_id']}" if saved else "")
                 + (f" (not saved: {rec['save_error']})" if rec.get("save_error") else ""))
     label = {"no_match": "NO MATCH", "needs_review": "REVIEW", "failed": "FAILED",
@@ -483,7 +607,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     ap.add_argument("--max-triangles", type=int, metavar="N",
                     help=f"triangle limit for this run (default library.MAX_MODEL_TRIANGLES, "
                          f"{library.MAX_MODEL_TRIANGLES}); a model over it but under "
-                         f"{SIMPLIFY_CEILING}x is kept for simplifying (#113)")
+                         f"{SIMPLIFY_CEILING}x is kept and simplified to it")
     ap.add_argument("--choose", nargs="+", metavar="NAME=RANK",
                     help="take this candidate from the saved ranking (no new search)")
     ap.add_argument("--save", action="store_true",
@@ -562,8 +686,13 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     to_search = [a for a in todo if library.name_key(a["name"]) not in choices
                  and (args.redo or previous.get(library.name_key(a["name"]), {}).get("status")
                       in (None, "failed"))]
+    # Left over the budget by an earlier run (no pymeshlab then): picked again from the
+    # saved ranking, simplifying now. Needs the vision check, so not with --no-vision.
+    to_retry = [a for a in todo if library.name_key(a["name"]) not in choices and not args.redo
+                and not args.no_vision and normalize.simplify_available() is None
+                and previous.get(library.name_key(a["name"]), {}).get("status") == "needs_simplifying"]
     run_llm = None
-    if to_search and not args.no_vision:
+    if (to_search or to_retry) and not args.no_vision:
         if call_fn is None:
             try:
                 llm.check_environment(args.model)
@@ -591,6 +720,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         library.write_json_atomic(results_path, record)
 
     print(f"searching {len(to_search)} of {len(todo)} asset(s) routed to search"
+          + (f"; {len(to_retry)} left over the triangle budget picked again" if to_retry else "")
           + (f"; {len(choices)} chosen by a reviewer" if choices else "") + "...")
     for asset in todo:
         key = library.name_key(asset["name"])
@@ -609,6 +739,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
                 continue
         elif asset in to_search:
             rec = search_one(asset, run_dir, folder, chosen_sources, run_llm)
+        elif asset in to_retry:
+            rec = retry_pending(previous[key], asset, run_dir, folder, run_llm)
         elif store is not None and previous.get(key, {}).get("status") == "found" \
                 and "saved" not in previous[key]:
             # found by an earlier run, not saved yet: save it from its found/ files now

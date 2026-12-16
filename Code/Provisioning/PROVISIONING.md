@@ -574,8 +574,8 @@ Terms checked before building:
 
 **Scans are big.** The sample's GLBs are 100k and 150k triangles with 4096 px
 textures, 3x the proposed budget (#105). They are kept and ranked, marked for
-simplifying; when one is the best match the asset is `needs_simplifying` until the
-simplify step (#113, pymeshlab, keeping the texture) makes it usable.
+simplifying; the best match is simplified (`normalize.py`, below) and looked at again
+before it is used. Without pymeshlab the asset is `needs_simplifying` until a rerun has it.
 `search_assets.py --max-triangles N` overrides the budget for a run (recorded).
 
 To evaluate before adding: **Objaverse** (about 800,000 Sketchfab-derived objects
@@ -592,7 +592,7 @@ description, the source's own relevance score, notes.
 2. Drop hits outside the license policy (CC-BY also needs an author to credit), in
    formats we can't read, or with a known triangle count over 10x the budget
    (`SIMPLIFY_CEILING`), counted per reason. A model over the budget but under that
-   is kept and marked `needs_simplifying`, so the simplify step (#113) gets its chance.
+   is kept and marked for simplifying (step 5).
 3. A text pass drops obvious mismatches: a hit sharing no word with the asset that
    its source didn't rank as relevant either; the best 10 go on (all of them are kept, so any can be picked).
 4. **One vision call ranks their thumbnails** (`CandidateRanking`, through
@@ -600,11 +600,19 @@ description, the source's own relevance score, notes.
    provider) against the description and must-be-right facts: every candidate once,
    best first, fits or not, a one-line reason. When unsure, it doesn't fit.
 5. Auto-pick: the best candidate that fits is fetched, converted (glTF to GLB; a
-   texture to JPG within 2048 px), centered and scaled to a unit cube, and checked
-   against the triangle budget; if that fails, the next one that fits (up to 3). Fits
-   whose triangle count is already known to be over the budget are never downloaded
-   here and use no try. If the best that fits is only over the budget:
-   `needs_simplifying`, kept as `pending` for #113. Any error in one candidate fails
+   texture to JPG within 2048 px) and normalized (`normalize.py`: simplified if over
+   the triangle budget, textures within 2048 px, centered and scaled to a unit cube,
+   checked with the headset validator's GLB reader); if that fails, the next one that
+   fits (up to 3). **A simplified model is looked at again**: one vision call
+   (`SimplifiedCheck`) sees the source's picture and a render of the simplified model
+   (`simplified.png`, kept beside it) with the description and must-be-right facts, and
+   says whether it still fits; if not, that candidate fails. The record keeps
+   `simplified` (`from`, `to`, `render`, `check`) and `simplify_checks`. Without pymeshlab,
+   fits already known to be over the budget are never downloaded and use no try, and a
+   best fit that is only over the budget is `needs_simplifying` (kept as `pending`); a
+   rerun with pymeshlab installed picks again from the saved ranking (no new search) and
+   simplifies it. A reviewer's `--choose` of an over-budget candidate is simplified with
+   no vision check (`check.by` `reviewer`). Any error in one candidate fails
    that candidate only. The chosen files are built in a staging folder and replace
    `found/<asset>/` only once every check passed, so a failed `--choose` keeps the
    earlier pick and its files. None fits: `no_match` (composite, #112, or a reviewer); all that fit fail:
@@ -1056,6 +1064,30 @@ From the manifest: share of assets per route, reuse rate (and how it grows as th
 library grows), auto-pick acceptance in review, cost and time per lab and per asset,
 and placeholder rate, reported per source model and level, and for the held-out set
 per field (#115).
+
+## Normalize (#113, `normalize.py`)
+
+Every model the headset gets passes one step, whatever made it: read with trimesh,
+**simplified** if over the triangle budget (pymeshlab's quadric edge collapse; a
+textured mesh uses the texture-aware variant, so texture coordinates are kept; vertex
+and face colors are kept; a mesh used by several nodes counts once per node and stays
+shared), textures shrunk to 2048 px and opaque ones stored as JPEG, centered and scaled
+to a unit cube, written as a GLB and checked with `bundle.inspect_glb` (the headset
+validator's reader: no problems, within the budget, no texture lost), plus a picture.
+Simplifying aims 3% under the budget, from the original each time, in up to three
+passes: keeping hole edges, letting them move (scans with many holes stop short
+otherwise), then aiming lower by what the second pass missed. It never goes over: what
+can't reach the budget is an error. Each step is a line in the provenance's
+`modifications` ("simplified from 94722 to 29095 triangles with pymeshlab (...)").
+Deterministic for the same input. Search uses it now; builders and composites already
+build within the budget, and the full run applies it to every model it bundles.
+
+pymeshlab has wheels for Windows, macOS and Linux; on Linux it also needs
+`libopengl0` and `libglu1-mesa`. Without it, models within the budget are still
+normalized and models over it are reported, never shipped over.
+
+`python "Code/Provisioning/normalize.py" <model> --out <folder> [--max-triangles N]`
+normalizes one model to check by eye.
 
 ## Provisioning CLI (#106, #108 built; #113)
 
