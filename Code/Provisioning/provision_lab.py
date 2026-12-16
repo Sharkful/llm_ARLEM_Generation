@@ -602,6 +602,19 @@ def _step(label: str, fn, argv: list[str], **kwargs) -> int:
         return fn(argv, **kwargs)
     except SystemExit as exc:   # argparse in a step: a bug, not the user's input
         return exc.code if isinstance(exc.code, int) else 2
+    except Exception as exc:   # recorded as a failed step: the run goes on, --resume retries it
+        print(f"error: the {label} step stopped: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _total_cost(manifest: dict) -> dict[str, float]:
+    """The plan's cost and every run's spend per step, summed over all runs (resumes too)."""
+    total = {"plan": _cost(manifest.get("llm")), "search": 0.0, "composite": 0.0, "rewrite": 0.0}
+    for r in (manifest.get("run") or {}).get("runs") or []:
+        for k, v in (r.get("llm_cost_usd") or {}).items():
+            if isinstance(v, (int, float)):
+                total[k] = total.get(k, 0.0) + v
+    return {k: round(v, 6) for k, v in total.items()}
 
 
 def _cost(summary) -> float:
@@ -632,26 +645,38 @@ def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
     planned = [a for a in manifest.get("assets") or [] if a.get("status") == "planned"]
     routes = Counter(str((a.get("plan") or {}).get("route")) for a in planned)
     steps: dict[str, int] = {}
+    spent: dict[str, float] = {}   # this run's LLM spend per step
+
+    def step(name: str, label: str, fn, argv: list[str], results: Optional[str] = None, **kw) -> None:
+        # A step rewrites its results file (with its own calls only) when it runs; a file
+        # it left as it was holds calls an earlier run already counted.
+        path = run_dir / results if results else None
+        before = path.read_bytes() if path is not None and path.is_file() else None
+        steps[name] = _step(label, fn, argv, **kw)
+        if path is not None and path.is_file() and path.read_bytes() != before:
+            got = package._read(path).get("llm") or {}
+            spent[name] = (sum(_cost(v) for v in got.values()) if name == "composite" else _cost(got))
 
     def stop(code: int, reason: str) -> int:
         manifest["run"].update(status="failed", reason=reason, steps=steps)
         manifest["run"].setdefault("runs", []).append({"started": started, "finished": _now(),
-                                                       "status": "failed"})
+                                                       "status": "failed", "llm_cost_usd": dict(spent)})
+        manifest["run"]["llm_cost_usd"] = _total_cost(manifest)
         library.write_json_atomic(manifest_path, manifest)
         print(f"error: {reason}", file=sys.stderr)
         return code
 
     if any(r.startswith("builder:") for r in routes):
-        steps["build"] = _step("build", build_assets.main, common + save)
+        step("build", "build", build_assets.main, common + save)
     if routes.get("search"):
-        steps["search"] = _step("search", search_assets.main, common + save, call_fn=call_fn)
+        step("search", "search", search_assets.main, common + save, package.SEARCH_RESULTS, call_fn=call_fn)
     search_results = package._read(run_dir / package.SEARCH_RESULTS)
     left = any(r.get("status") == "no_match" and r.get("kind") == "model"
                for r in search_results.get("assets") or [])
     if routes.get("composite") or left:
-        steps["composite"] = _step("assemble", build_composites.main,
-                                   common + save + (["--from-search"] if search_results else []),
-                                   call_fn=call_fn)
+        step("composite", "assemble", build_composites.main,
+             common + save + (["--from-search"] if search_results else []), package.COMPOSITE_RESULTS,
+             call_fn=call_fn)
     bad = [name for name, code in steps.items() if code == 2]
     if bad:
         return stop(2, f"the {', '.join(bad)} step stopped on bad input or environment (see above)")
@@ -668,23 +693,25 @@ def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
                                 bundle_name=settings.get("bundle_name"), call_fn=call_fn)
     except (audit.InputError, library.LibraryError, OSError, ValueError) as exc:
         return stop(2, str(exc))
+    except Exception as exc:   # recorded, so the manifest never stays "running"
+        return stop(1, f"the bundle step stopped: {type(exc).__name__}: {exc}")
 
-    costs = {"plan": _cost(manifest.get("llm")),
-             "search": _cost(search_results.get("llm")),
-             "composite": sum(_cost(v) for v in (package._read(run_dir / package.COMPOSITE_RESULTS)
-                                                 .get("llm") or {}).values()),
-             "rewrite": record["rewrite"].get("text_cost_usd") or 0.0}
+    if record["rewrite"].get("text_cost_usd"):
+        spent["rewrite"] = record["rewrite"]["text_cost_usd"]
     manifest["run"].update(
         status=record["status"], steps=steps, assets=record.get("assets", []),
-        bundle=record.get("bundle"), rewrite=record["rewrite"], counts=record.get("counts"),
-        llm_cost_usd={k: round(v, 6) for k, v in costs.items()},
+        # no bundle written this time (the rewrite failed): the one on disk is the earlier run's
+        bundle=record.get("bundle") or manifest["run"].get("bundle"),
+        rewrite=record["rewrite"], counts=record.get("counts"),
         library_after=(Known(settings.get("library")).identity if settings.get("save") else None))
     if record.get("reason"):
         manifest["run"]["reason"] = record["reason"]
     else:
         manifest["run"].pop("reason", None)
     manifest["run"].setdefault("runs", []).append({"started": started, "finished": _now(),
-                                                   "status": record["status"], "steps": steps})
+                                                   "status": record["status"], "steps": steps,
+                                                   "llm_cost_usd": dict(spent)})
+    manifest["run"]["llm_cost_usd"] = _total_cost(manifest)
     library.write_json_atomic(manifest_path, manifest)
     _print_run(manifest["run"])
     return EXIT_FOR.get(record["status"], 1)

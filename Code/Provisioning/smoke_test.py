@@ -3964,10 +3964,12 @@ def part13(tmp: Path) -> None:
     """The full run (#113): plan, build, search, assemble, rewrite and bundle, offline."""
     print("\nPart 13: the full run (#113): plan, build, search, assemble, rewrite, bundle")
     import trimesh
+    import build_assets
     import build_composites
     import composite as C
     import package
     import provision_lab
+    import rewrite_lab
     import search_assets as S
     import sources as src
     sys.path.append(str(ROOT / "Code" / "Narration"))
@@ -4106,6 +4108,10 @@ def part13(tmp: Path) -> None:
               and sorted(report.missing) == sorted(b["validation"]["missing"]) and len(report.missing) == 2
               and not report.complete,
               "the zip: a model per provided asset, the library texture; the placeholders are the only things missing")
+        check(sorted((x["kind"], x["name"]) for x in report.missing_refs)
+              == [("model", "spinnerPrefab"), ("texture", "brickWall")]
+              and b["validation"]["missing_unexpected"] == [],
+              "missing files are matched to the placeholders by kind and name, not by their text")
         out = json.loads(next(p for p in folder.glob("*.json")).read_text(encoding="utf-8"))
         objs = {o["name"]: o for o in out["modules"][0]["objects"]}
         check(objs["pointer"]["prefab"] == "arrowPrimitive" and objs["info"]["prefab"] in ("cubePrimitive", "panelPrimitive")
@@ -4133,6 +4139,53 @@ def part13(tmp: Path) -> None:
               f"--resume redoes nothing already decided: no LLM call, builds kept ({dict(seen['calls'])})")
         code2, _ = run("--resume", str(run_dir), "--save")
         check(code2 == 2, "--resume takes only the run folder")
+        check(m2["run"]["runs"][1]["llm_cost_usd"] == {}
+              and provision_lab._total_cost({"llm": None, "run": {"runs": [
+                  {"llm_cost_usd": {"composite": 0.4}}, {"llm_cost_usd": {"composite": 0.05, "search": 0.01}}]}})
+              == {"plan": 0.0, "search": 0.01, "composite": 0.45, "rewrite": 0.0},
+              "each run records only its own spend; the run's cost is the sum over every run")
+
+        # A rewrite that fails its checks leaves the earlier bundle (folder, zip, record) as it was.
+        zip_before = zip_path.read_bytes()
+        saved_check = rewrite_lab.check
+        rewrite_lab.check = lambda *a, **k: {**saved_check(*a, **k), "problems": ["a test problem"]}
+        try:
+            code, _ = run("--resume", str(run_dir))
+        finally:
+            rewrite_lab.check = saved_check
+        mf = json.loads((run_dir / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        check(code == 1 and mf["run"]["status"] == "invalid" and zip_path.read_bytes() == zip_before
+              and (folder / "Models" / "heartPrefab.glb").is_file()
+              and mf["run"]["bundle"]["zip"] == b["zip"],
+              "a failed rewrite leaves the earlier bundle and its zip as they were, and keeps its record")
+
+        # A step that stops on an unexpected error is recorded; the run is never left "running".
+        saved_build = build_assets.main
+        build_assets.main = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("a test crash"))
+        try:
+            code, text = run("--resume", str(run_dir))
+        finally:
+            build_assets.main = saved_build
+        mf = json.loads((run_dir / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        check(mf["run"]["steps"].get("build") == 1 and mf["run"]["status"] != "running"
+              and "a test crash" in text and code in (1, 3),
+              f"a step that crashes is recorded as failed and the run goes on (exit {code})")
+
+        # A model and a texture with the same name are two results, each read as its own.
+        twin = base / "twin"
+        (twin / "found" / "heart").mkdir(parents=True)
+        (twin / "found" / "heart_2").mkdir(parents=True)
+        (twin / "found" / "heart" / "model.glb").write_bytes(b"glb")
+        (twin / "found" / "heart_2" / "texture.jpg").write_bytes(b"jpg")
+        (twin / package.SEARCH_RESULTS).write_text(json.dumps({"assets": [
+            {"name": "heart", "kind": "model", "status": "found", "files": {"model": "found/heart/model.glb"}},
+            {"name": "heart", "kind": "texture", "status": "found", "files": {"texture": "found/heart_2/texture.jpg"}}]}),
+            encoding="utf-8")
+        tw = package.outcomes(twin, {"assets": [
+            {"name": "heart", "kind": k, "status": "planned", "plan": {"route": "search"}} for k in ("model", "texture")]})
+        check(tw[("model", "heart")]["status"] == tw[("texture", "heart")]["status"] == "found"
+              and tw[("texture", "heart")]["file"].name == "texture.jpg",
+              "a model and a texture with the same name are each read from their own search record")
 
         # A build that failed is retried on resume: the run is incomplete until then.
         res = json.loads((run_dir / "build_results.json").read_text(encoding="utf-8"))
@@ -4155,6 +4208,10 @@ def part13(tmp: Path) -> None:
         nar_lab["modules"][0]["clips"][0]["audioClip"] = "c1_spoken"
         (narrated / names.folder / names.json_file).write_text(json.dumps(nar_lab), encoding="utf-8")
         bundle.write_wav(narrated / names.folder / "Audios" / "c1_spoken.wav", b"\0\0" * 2400)
+        (narrated / names.folder / "Models").mkdir()   # files another tool put there stay
+        shutil.copyfile(folder / "Models" / "heartPrefab.glb", narrated / names.folder / "Models" / "otherTool.glb")
+        (narrated / names.folder / bundle.CREDITS_FILE).write_text("Audios/\n  Voice: a test voice\n",
+                                                                   encoding="utf-8")
         code, text = run(str(lab_path), "--library", str(base / "library"), "--run-group", "t",
                          "--bundle", str(narrated / names.folder))
         run_b = sorted((base / "out" / "t").iterdir())[-1]
@@ -4170,6 +4227,19 @@ def part13(tmp: Path) -> None:
         code, _ = run("--resume", str(run_b))
         nb2 = json.loads((narrated / names.folder / names.json_file).read_text(encoding="utf-8"))
         check(code == 3 and nb2 == nb, "...and a resume rewrites the same source, giving the same lab")
+        nar_credits = (narrated / names.folder / bundle.CREDITS_FILE).read_text(encoding="utf-8")
+        check((narrated / names.folder / "Models" / "otherTool.glb").is_file()
+              and nar_credits.count("a test voice") == 1 and "Models/heartPrefab.glb" in nar_credits,
+              "...files another tool put in the bundle stay, and its own credits are kept once")
+        saved_check = rewrite_lab.check
+        rewrite_lab.check = lambda *a, **k: {**saved_check(*a, **k), "problems": ["a test problem"]}
+        try:
+            code, _ = run("--resume", str(run_b))
+        finally:
+            rewrite_lab.check = saved_check
+        check(code == 1 and json.loads((narrated / names.folder / names.json_file).read_text(encoding="utf-8")) == nb
+              and (narrated / names.zip_file).is_file(),
+              "...a failed rewrite leaves narration's lab JSON and zip as they were")
 
         # Everything provided: exit 0.
         seen["valve_passes"] = True

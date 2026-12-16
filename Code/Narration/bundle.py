@@ -494,6 +494,8 @@ class Report:
     # shows a placeholder for them, so they are not errors unless a complete
     # bundle is required (provisioning's final check, ``validate --complete``).
     missing: list[str] = field(default_factory=list)
+    # The same, as {"kind": "model" | "texture", "name"}, one per ``missing`` line.
+    missing_refs: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -570,26 +572,30 @@ def _uses(found: list[tuple[int, str]]) -> str:
 def _check_assets(lab, json_name: str, models: dict[str, dict], textures: set[str],
                   report: Report) -> None:
     """The lab's prefab, texture and color values against the bundle's files."""
-    miss, warn = report.missing.append, report.warnings.append
+    warn = report.warnings.append
     prefabs, texture_refs = asset_refs(lab)
+
+    def miss(kind: str, name: str, message: str) -> None:
+        report.missing.append(message)
+        report.missing_refs.append({"kind": "model" if kind == "prefab" else kind, "name": name})
     lower_models = {s.lower(): s for s in models}
     lower_textures = {s.lower(): s for s in textures}
     lower_primitives = {p.lower(): p for p in PRIMITIVES}
 
     def absent(kind, name, lower, folder, ext, found):
         if not SAFE_NAME.match(name):
-            return miss(f"{kind} {name!r} is not a safe file name (letters, digits, '_' "
+            return miss(kind, name, f"{kind} {name!r} is not a safe file name (letters, digits, '_' "
                         f"and '-' only; no extension), used by {_uses(found)}")
         hint = (f"; {folder}/{lower[name.lower()]}.{ext} differs only in case"
                 if name.lower() in lower else "")
-        miss(f"{kind} {name!r} has no {folder}/{name}.{ext}{hint}, used by {_uses(found)}")
+        miss(kind, name, f"{kind} {name!r} has no {folder}/{name}.{ext}{hint}, used by {_uses(found)}")
 
     for name, found in prefabs.items():
         if name.lower() in lower_primitives and name not in PRIMITIVES:
-            miss(f"prefab {name!r} must be written {lower_primitives[name.lower()]!r} "
+            miss("prefab", name, f"prefab {name!r} must be written {lower_primitives[name.lower()]!r} "
                  f"(a shape's name is exact), used by {_uses(found)}")
         elif name.lower() == HEADSET_CONTAINER and name not in models:
-            miss(f"prefab {name!r} is the headset's own empty container (it builds shapes "
+            miss("prefab", name, f"prefab {name!r} is the headset's own empty container (it builds shapes "
                  f"and models in it), so the object would show nothing; used by {_uses(found)}")
         elif name.lower() in HEADSET_ONLY_PREFABS and name not in models:
             warn(f"prefab {name!r} is the headset's own nav button, which it adds to "

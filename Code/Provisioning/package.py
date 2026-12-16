@@ -44,7 +44,8 @@ from library import name_key  # noqa: E402
 BUILD_RESULTS = "build_results.json"
 SEARCH_RESULTS = "search_results.json"
 COMPOSITE_RESULTS = "composite_results.json"
-BUNDLE_SOURCE = "bundle_source"   # the --bundle folder's lab JSON as it was before the first run
+BUNDLE_SOURCE = "bundle_source"
+STAGED = "bundle_lab"   # the rewritten lab, checked here before it goes into the bundle   # the --bundle folder's lab JSON as it was before the first run
 
 # What became of an asset (``status`` in the run record).
 PROVIDED = ("built", "found", "assembled")        # a file this run made or found, shipped
@@ -70,11 +71,12 @@ def _read(path: Path) -> dict:
         return {}
 
 
-def _by_name(results: dict) -> dict[str, dict]:
+def _by_name(results: dict) -> dict[tuple[str, str], dict]:
+    """(kind, name key) -> record: a model and a texture can share a name."""
     out = {}
     for rec in results.get("assets") or []:
         if isinstance(rec, dict) and rec.get("name"):
-            out.setdefault(name_key(rec["name"]), rec)
+            out.setdefault((rec.get("kind") or "model", name_key(rec["name"])), rec)
     return out
 
 
@@ -111,7 +113,7 @@ def outcomes(run_dir: Path, manifest: dict) -> dict[tuple[str, str], dict]:
                                                   f"({files.get(role) or 'not recorded'})"}
         return {"status": status, "file": path, "entry": rec.get("entry")}
 
-    def composite(key: str, fallback: dict) -> dict:
+    def composite(key: tuple[str, str], fallback: dict) -> dict:
         rec = assembled.get(key)
         if rec is None:
             return fallback
@@ -139,7 +141,7 @@ def outcomes(run_dir: Path, manifest: dict) -> dict[tuple[str, str], dict]:
         elif route in ("shape", "ui"):
             rec["status"] = route
         elif str(route).startswith("builder:"):
-            b = built.get(key)
+            b = built.get((kind, key))
             if b is None:
                 rec.update(status="not_run", reason="the builder step has no record of it")
             elif b.get("ok"):
@@ -147,13 +149,13 @@ def outcomes(run_dir: Path, manifest: dict) -> dict[tuple[str, str], dict]:
             else:
                 rec.update(status="failed", reason=b.get("reason") or "the builder failed")
         elif route == "search":
-            s = found.get(key)
+            s = found.get((kind, key))
             if s is None:
                 rec.update(status="not_run", reason="the search step has no record of it")
             elif s.get("status") == "found":
                 rec.update(provided(s, "found", kind))
             elif s.get("status") == "no_match" and kind == "model":
-                rec.update(composite(key, {"status": "no_match",
+                rec.update(composite((kind, key), {"status": "no_match",
                                            "reason": s.get("reason") or "no source had a match"}))
                 if rec["status"] in ("assembled", "needs_review"):
                     rec["route"] = "search, then composite"
@@ -163,7 +165,7 @@ def outcomes(run_dir: Path, manifest: dict) -> dict[tuple[str, str], dict]:
                 rec.update(status="no_match" if s.get("status") == "no_match" else "failed",
                            reason=s.get("reason") or s.get("status"))
         elif route == "composite":
-            rec.update(composite(key, {"status": "not_run",
+            rec.update(composite((kind, key), {"status": "not_run",
                                        "reason": "the composite step has no record of it"}))
         else:
             rec.update(status="unsupported",
@@ -234,11 +236,14 @@ def _library_file(store, name: str, kind: str):
 
 
 def ship(lab: dict, folder: Path, found: dict[tuple[str, str], dict],
-         names: dict[tuple[str, str], dict], store) -> dict:
+         names: dict[tuple[str, str], dict], store, *, previous: Optional[list[str]] = None,
+         base_credits: str = "") -> dict:
     """Copy every model and texture the (rewritten) ``lab`` names into ``folder``'s
     ``Models/`` and ``Textures/`` and write ``CREDITS.txt``. Names the headset can't
     take as file names are cleaned in ``lab`` (in place) first. Returns the record:
-    shipped files with their source, and what nothing could provide."""
+    shipped files with their source, and what nothing could provide. ``previous``: the
+    files an earlier run of this folder shipped (``Models/...``, ``Textures/...``), the
+    only ones removed first; ``base_credits``: the bundle's own credits, kept first."""
     bundle = _bundle()
     files_by_name: dict[tuple[str, str], tuple[Path, Optional[dict]]] = {}
     for (kind, key), d in names.items():
@@ -250,8 +255,10 @@ def ship(lab: dict, folder: Path, found: dict[tuple[str, str], dict],
     renames: dict[tuple[str, str], str] = {}
     shipped, missing, credits = [], [], []
     models_dir, textures_dir = folder / bundle.MODEL_DIR, folder / bundle.TEXTURE_DIR
-    if models_dir.exists():
-        shutil.rmtree(models_dir)
+    for rel in previous or []:   # never a file this run didn't put there
+        parts = Path(rel).parts
+        if len(parts) == 2 and parts[0] in (bundle.MODEL_DIR, bundle.TEXTURE_DIR) and ".." not in parts:
+            (folder / rel).unlink(missing_ok=True)
     textures_dir.mkdir(parents=True, exist_ok=True)
     taken: dict[str, dict[str, str]] = {"model": {}, "texture": {}}   # stem -> the lab name it ships
     for kind, refs in (("model", prefabs), ("texture", textures)):
@@ -292,6 +299,8 @@ def ship(lab: dict, folder: Path, found: dict[tuple[str, str], dict],
                     if (kind, obj.get(field)) in renames:
                         obj[field] = renames[(kind, obj[field])]
     credits_path = folder / bundle.CREDITS_FILE
+    if base_credits.strip():
+        credits = [base_credits.rstrip("\n") + "\n"] + credits
     if credits:
         credits_path.write_text("\n".join(credits), encoding="utf-8")
     else:
@@ -311,16 +320,13 @@ def _source(path: Path) -> str:
 def bundle_folder(run_dir: Path, lab: dict, bundle_dir: Optional[Path],
                   bundle_name: Optional[str] = None) -> tuple[Path, str, dict]:
     """(the bundle folder, its lab JSON's file name, the lab to rewrite). Without
-    ``bundle_dir`` a fresh ``<run>/<Name>Lab/``; with one, that folder, whose lab JSON
-    (kept the first time in ``<run>/bundle_source/``) is rewritten. Raises ValueError."""
+    ``bundle_dir`` ``<run>/<Name>Lab/`` (made anew by ``prepare_folder``); with one, that
+    folder, whose lab JSON (kept the first time in ``<run>/bundle_source/``, with its
+    CREDITS.txt) is rewritten. Changes nothing in the bundle. Raises ValueError."""
     bundle = _bundle()
     if bundle_dir is None:
         names = bundle.bundle_names(lab.get("labId") or "", bundle_name)
-        folder = run_dir / names.folder
-        if folder.exists():
-            shutil.rmtree(folder)
-        bundle.create_layout(run_dir, names)
-        return folder, names.json_file, lab
+        return run_dir / names.folder, names.json_file, lab
     folder = Path(bundle_dir)
     if not folder.is_dir():
         raise ValueError(f"--bundle {folder}: no such folder")
@@ -333,14 +339,35 @@ def bundle_folder(run_dir: Path, lab: dict, bundle_dir: Optional[Path],
             raise ValueError(f"--bundle {folder}: expected exactly one lab .json in it, found {len(found)}")
         (run_dir / BUNDLE_SOURCE).mkdir(parents=True, exist_ok=True)
         source = run_dir / BUNDLE_SOURCE / found[0].name
+        if (folder / bundle.CREDITS_FILE).is_file():   # the bundle's own credits, kept
+            shutil.copyfile(folder / bundle.CREDITS_FILE, run_dir / BUNDLE_SOURCE / bundle.CREDITS_FILE)
         shutil.copyfile(found[0], source)
     their = json.loads(source.read_text(encoding="utf-8"))
     if their.get("labId") != lab.get("labId"):
         raise ValueError(f"--bundle {folder}: its lab is {their.get('labId')!r}, but the plan is for "
                          f"{lab.get('labId')!r}")
+    return folder, source.name, their
+
+
+def prepare_folder(run_dir: Path, folder: Path, manifest: dict, *, fresh: bool) -> tuple[list[str], str]:
+    """Ready the bundle folder once the rewrite has passed: (the files an earlier run
+    shipped into it, the credits it had of its own). A fresh bundle is made anew; an
+    existing one keeps everything but what earlier runs of this folder shipped. Its old
+    zip goes first, so a run that stops half way never leaves one that looks current."""
+    bundle = _bundle()
+    (folder.parent / f"{folder.name}.zip").unlink(missing_ok=True)
+    if fresh:
+        if folder.exists():
+            shutil.rmtree(folder)
+        for sub in bundle.SUBDIRS:
+            (folder / sub).mkdir(parents=True, exist_ok=True)
+        return [], ""
     for sub in bundle.SUBDIRS:
         (folder / sub).mkdir(exist_ok=True)
-    return folder, source.name, their
+    earlier = ((manifest.get("run") or {}).get("bundle") or {}).get("shipped") or []
+    own = run_dir / BUNDLE_SOURCE / bundle.CREDITS_FILE
+    return ([s["file"] for s in earlier if isinstance(s, dict) and s.get("file")],
+            own.read_text(encoding="utf-8") if own.is_file() else "")
 
 
 def finish(run_dir: Path, manifest: dict, lab: dict, lab_path: Path, *, store, names: dict,
@@ -352,32 +379,34 @@ def finish(run_dir: Path, manifest: dict, lab: dict, lab_path: Path, *, store, n
     found = outcomes(run_dir, manifest)
     ship_names = provided_names(found)
     folder, json_name, source_lab = bundle_folder(run_dir, lab, bundle_dir, bundle_name)
+    staged = run_dir / STAGED / json_name   # checked here first: a failed rewrite leaves the bundle as it was
     out_json = folder / json_name
     code, results = rewrite_lab.rewrite_run(
         run_dir, "provisioning_manifest.json", manifest, source_lab, lab_path, names, identity,
-        model=model, panel=panel, call_fn=call_fn, provided=ship_names, out_path=out_json,
+        model=model, panel=panel, call_fn=call_fn, provided=ship_names, out_path=staged,
         reuse_texts=True)
     text_error = (results.get("text") or {}).get("error")
     record: dict = {"rewrite": {"exit": code, "results": rewrite_lab.RESULTS,
                                 "status": results.get("status"), "text_error": text_error,
                                 "text_cost_usd": ((results.get("llm") or {}).get("cost") or {}).get("total_usd")}}
-    if code == 2 or results.get("status") != "rewritten" or not out_json.is_file():
+    if code == 2 or results.get("status") != "rewritten" or not staged.is_file():
         record["status"], record["reason"] = (
             ("failed", "the panel text needs a model or key it can't use") if code == 2 else
             ("invalid", "the rewritten lab failed its checks (rewrite_results.json)"))
         record["assets"] = _asset_list(found, ship_names, None)
         return record
-    new = json.loads(out_json.read_text(encoding="utf-8"))
+    new = json.loads(staged.read_text(encoding="utf-8"))
     colors = bundle.normalize_colors(new)
-    shipped = ship(new, folder, found, ship_names, store)
+    previous, base_credits = prepare_folder(run_dir, folder, manifest, fresh=bundle_dir is None)
+    shipped = ship(new, folder, found, ship_names, store, previous=previous, base_credits=base_credits)
     library.write_json_atomic(out_json, new)
     zip_path = bundle.zip_bundle(folder)
     # Every error but a missing file; then the missing files must be exactly the
     # placeholders (what --complete would refuse, and the headset shows as a gray cube).
     report = bundle.validate_bundle(zip_path)
-    missing_names = {m["name"].lower() for m in shipped["missing"]}
-    unexpected = [m for m in report.missing
-                  if not any(f"'{n}'" in m.lower() for n in missing_names)]
+    expected = {(m["kind"], m["name"].lower()) for m in shipped["missing"]}
+    unexpected = [line for line, ref in zip(report.missing, report.missing_refs)
+                  if (ref["kind"], ref["name"].lower()) not in expected]
     record["bundle"] = {
         "folder": _source(folder), "zip": _source(zip_path), "lab_json": json_name,
         "added_to_existing": bundle_dir is not None, "colors_converted": colors,

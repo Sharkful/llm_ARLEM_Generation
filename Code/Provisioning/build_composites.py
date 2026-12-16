@@ -352,7 +352,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         try:
             found = json.loads((run_dir / SEARCH_RESULTS).read_text(encoding="utf-8"))
             no_match = {library.name_key(a["name"]) for a in found.get("assets", [])
-                        if a.get("status") == "no_match"}
+                        if a.get("status") == "no_match" and (a.get("kind") or "model") == "model"}
         except (OSError, ValueError, AttributeError, KeyError) as exc:
             return fail(f"--from-search needs {run_dir / SEARCH_RESULTS} (run search_assets.py first): {exc}")
     folders, used = {}, set()

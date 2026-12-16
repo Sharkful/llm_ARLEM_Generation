@@ -565,7 +565,12 @@ def choose(rec: dict, rank: int, run_dir: Path, folder: str, asset: dict) -> dic
 # ── CLI ───────────────────────────────────────────────────────────────
 
 
-def _folders(assets: list[dict]) -> dict[str, str]:
+def _key(a: dict) -> tuple[str, str]:
+    """An asset's key: a model and a texture can share a name."""
+    return a.get("kind") or "model", library.name_key(a["name"])
+
+
+def _folders(assets: list[dict]) -> dict[tuple[str, str], str]:
     """A folder name per asset, unique ignoring case (as build_assets does)."""
     used, out = set(), {}
     for a in assets:
@@ -574,7 +579,7 @@ def _folders(assets: list[dict]) -> dict[str, str]:
         while folder.lower() in used:
             folder, n = f"{base}_{n}", n + 1
         used.add(folder.lower())
-        out[a["name"]] = folder
+        out[_key(a)] = folder
     return out
 
 
@@ -635,9 +640,9 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         library.MAX_MODEL_TRIANGLES = args.max_triangles   # both the filter and the fetch check read it
     todo = build_assets.targets(manifest, route=lambda r: r == "search")
     folders = _folders(todo)
-    by_key = {library.name_key(a["name"]): a for a in todo}
+    by_name = {library.name_key(a["name"]) for a in todo}
     if args.only:
-        unknown = {library.name_key(n) for n in args.only} - set(by_key)
+        unknown = {library.name_key(n) for n in args.only} - by_name
         if unknown:
             return fail(f"not routed to search in this plan: {', '.join(sorted(unknown))}")
         todo = [a for a in todo if library.name_key(a["name"]) in {library.name_key(n) for n in args.only}]
@@ -646,7 +651,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     previous = {}
     if results_path.is_file():
         try:
-            previous = {library.name_key(a["name"]): a
+            previous = {_key(a): a
                         for a in json.loads(results_path.read_text(encoding="utf-8")).get("assets", [])}
         except (OSError, ValueError, AttributeError, KeyError) as exc:
             return fail(f"cannot read {results_path}: {exc}")
@@ -656,10 +661,10 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         name, _, rank = c.rpartition("=")
         if not name or not rank.isdigit():
             return fail(f"--choose takes NAME=RANK, not {c!r}")
-        key = library.name_key(name)
-        if key not in previous or not previous[key].get("ranked"):
+        keys = [k for k, rec in previous.items() if k[1] == library.name_key(name) and rec.get("ranked")]
+        if not keys:
             return fail(f"{name} has no saved ranking to choose from (search it first)")
-        choices[key] = int(rank)
+        choices.update({k: int(rank) for k in keys})
 
     store = None
     if args.save:
@@ -683,14 +688,14 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
             print(f"note: skipping {n}: {why}")
         else:
             chosen_sources.append(sources.SOURCES[n])
-    to_search = [a for a in todo if library.name_key(a["name"]) not in choices
-                 and (args.redo or previous.get(library.name_key(a["name"]), {}).get("status")
+    to_search = [a for a in todo if _key(a) not in choices
+                 and (args.redo or previous.get(_key(a), {}).get("status")
                       in (None, "failed"))]
     # Left over the budget by an earlier run (no pymeshlab then): picked again from the
     # saved ranking, simplifying now. Needs the vision check, so not with --no-vision.
-    to_retry = [a for a in todo if library.name_key(a["name"]) not in choices and not args.redo
+    to_retry = [a for a in todo if _key(a) not in choices and not args.redo
                 and not args.no_vision and normalize.simplify_available() is None
-                and previous.get(library.name_key(a["name"]), {}).get("status") == "needs_simplifying"]
+                and previous.get(_key(a), {}).get("status") == "needs_simplifying"]
     run_llm = None
     if (to_search or to_retry) and not args.no_vision:
         if call_fn is None:
@@ -723,8 +728,8 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
           + (f"; {len(to_retry)} left over the triangle budget picked again" if to_retry else "")
           + (f"; {len(choices)} chosen by a reviewer" if choices else "") + "...")
     for asset in todo:
-        key = library.name_key(asset["name"])
-        folder = folders[asset["name"]]
+        key = _key(asset)
+        folder = folders[key]
         if key in choices:
             rec = dict(previous[key])
             rec.pop("choose_error", None)   # an earlier failed choice
@@ -759,8 +764,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         write()
         print(_line(rec))
     write()
-    c = {s: sum(results[library.name_key(a["name"])]["status"] == s for a in todo
-                if library.name_key(a["name"]) in results)
+    c = {s: sum(results[_key(a)]["status"] == s for a in todo if _key(a) in results)
          for s in ("found", "needs_simplifying", "no_match", "needs_review", "failed")}
     summary = run_llm.summary() if run_llm is not None else None
     cost = f", ranking ${summary['cost']['total_usd']:.4f}" if summary and summary.get("cost") else ""

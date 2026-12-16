@@ -1170,7 +1170,10 @@ run as its own CLI would (their output is printed under a heading per step):
    included), `CREDITS.txt` (one block per shipped file with a library record) and
    the lab JSON; zipped and validated. A name nothing provides stays as the lab wrote
    it: the headset shows a gray cube, and it is the only kind of file allowed to be
-   missing.
+   missing (matched by kind and name). The lab is rewritten into `<run>/bundle_lab/`
+   and checked there first: until it passes, the bundle folder and its zip are left
+   as they were (and so is the manifest's bundle record). A model and a texture with
+   the same name are separate results in every step.
 
 What each asset became (`run.assets[].status`): `library`, `shape`, `ui`, `built`,
 `found`, `assembled` (done); `needs_review` (a composite shipped although its review
@@ -1185,15 +1188,19 @@ rewritten lab failed its checks, the bundle failed validation, or it lacks a fil
 the run thought it shipped); `failed` (stopped early). The manifest's `run` part
 also records the settings, each step's exit code, the bundle (folder, zip, shipped
 files with their source and license, placeholders, renames, credits, colors
-converted, the validation report), the rewrite, counts, LLM cost per step and one
-entry per run of the folder (`runs`).
+converted, the validation report), the rewrite, counts, LLM cost per step (the plan's
+cost plus every run's own spend, summed over resumes) and one entry per run of the
+folder (`runs`, each with its exit codes and spend). A step that stops on an
+unexpected error counts as failed (exit 1): the run goes on and is recorded.
 
 - `--save` stores what was built, found and assembled in the library (each step's
   `--save`).
 - `--bundle FOLDER` adds to an existing bundle folder, e.g. one narration made: its
   lab JSON (with narration's clip names) is the lab rewritten, kept the first time in
-  `<run>/bundle_source/` so a rerun rewrites the same source. The zip is written
-  beside that folder.
+  `<run>/bundle_source/` (with the bundle's own `CREDITS.txt`, kept ahead of the
+  run's blocks) so a rerun rewrites the same source. Only files an earlier run of the
+  same run folder shipped are removed; what narration or another tool put there stays.
+  The zip is written beside that folder.
 - `--resume` reruns a folder with its saved settings; each step skips what it
   decided before (no LLM call for it), so it retries only what failed or is left.
 - Exit codes: **0** complete; **1** incomplete, invalid or failed (resume it);
