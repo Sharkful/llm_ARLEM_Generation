@@ -102,7 +102,7 @@ python "Code/Narration/bundle.py" validate "<Name>Lab.zip"   # --complete: every
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
-Provisioning (models and textures for labs; so far the asset library, the plan, the molecule, structure and composite builders and search, #106-#108, #110-#112, #114):
+Provisioning (models and textures for labs; so far the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders and search, #106-#112, #114):
 
 ```bash
 # --dry-run: audit + library lookup + reuse judge + describe and route (two LLM calls); builds nothing.
@@ -126,13 +126,19 @@ python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing
 # composite/<asset>/). --rebuild NAME builds an edited plan.json with no plan call; --no-review; --redo; --save.
 python "Code/Provisioning/build_composites.py" "Artifacts/Data/Provisioning/testing/<run>" --from-search
 python "Code/Provisioning/build_composites.py" "Artifacts/Data/Provisioning/testing/<run>" --rebuild heartPrefab --save
+# Rewrite what a dry run routed to shape or ui (and what the library has) into a copy of the lab:
+# <run>/rewritten/<lab>.json, rewrite_results.json, preview/ui_panels.png. One LLM call writes the text of
+# panels that have none; --no-llm uses their names (no key); --panel auto|cube|panel|quad.
+python "Code/Provisioning/rewrite_lab.py" "Artifacts/Data/Provisioning/testing/<run>"
+python "Code/Provisioning/shapes.py" list                          # every shape and its prefab name
+python "Code/Provisioning/shapes.py" build ring --out <folder>     # the one provided shape (a thin ring), to check by eye
 ```
 
 Asset library:
 
 ```bash
 # Library folder: --library PATH, else $ARLEM_ASSET_LIBRARY, else Artifacts/Assets/Library/ (gitignored)
-python "Code/Provisioning/library.py" seed       # build/update from seed_assets.json (downloads, checks sha256)
+python "Code/Provisioning/library.py" seed       # build/update from seed_assets.json (downloads, checks sha256; builds the thin ring)
 python "Code/Provisioning/library.py" validate   # every entry and file; exit 1 on errors
 python "Code/Provisioning/library.py" info       # library_id / revision / content_hash: record these when comparing machines
 python "Code/Provisioning/library.py" find 2k_jupiter
@@ -466,11 +472,34 @@ not reused. Built so far:
   accepted (saved right away); a checksum that changed at the source is always refused.
   An unpinned download is refused before downloading. One entry failing never stops a
   seed run; a built-in whose file can't be downloaded is still recorded (`partial`),
-  keeping its current file if intact.
+  keeping its current file if intact. The one provided shape, the thin ring (#109), is an entry with a
+  `build` (shape and parameters) instead of a download: seeding builds it and rebuilds
+  it only when its parameters or `shapes.VERSION` changed or its files are damaged.
+- **`shapes.py`** (#109): the simple shapes. `HEADSET_PRIMITIVES` (the twelve shapes the headset builds,
+  `Code/HEADSET_CONTRACT.md`: sphere, cube, plane, quad, cylinder, capsule, arrow, cone, torus,
+  dome, grid, panel; no file; `routing.HEADSET_PRIMITIVES` and `reuse.SHAPES` follow it) and
+  `PROVIDED` (only the thin `ring`, an orbit line the headset's thick torus can't draw: built by
+  code in the model convention, one material named `tint` so the lab's color paints it,
+  byte-identical, shipped as `Models/ringShape.glb`). `prefab_for(shape)` names them in a lab:
+  `<shape>Primitive` (`PRIMITIVE_PREFABS`, kept equal to `bundle.PRIMITIVES` by the smoke test) or
+  `ringShape`.
+- **`rewrite_lab.py`** (#109): reads a dry-run manifest and writes a copy of the lab
+  (`<run>/rewritten/`, `rewrite_results.json`, `preview/ui_panels.png`). `shape`-routed objects
+  name their shape; objects whose asset the library has (name, alias, reuse judge, a texture on a
+  headset shape) name the entry; a `ui`-routed object becomes a panel that keeps its name, scale,
+  color and every non-text component (so clip changes still reach it; a headset `cube` when the
+  lab's scale is already a board, else `panelPrimitive`), with `textPrefab` children
+  for its text: the lab's own text moved unchanged (clip-change text moves to the child), else
+  one LLM call per lab (`PanelTexts`, `llm.TrackedLLM`), else the object's name (`--no-llm` or a
+  failed call). Layout is by code (wrap, line height, a child scale that undoes the panel's; the
+  -Z face, the top of a panel lying flat, or the -X face of a board thin in X; a label a later clip fills is sized for that text) and is a first try for headset testing (text size
+  is the contract's open point). Nothing is
+  written unless the copy is a valid `Lab` with no component lost. Other routes' objects are
+  left for #113; a textured shape with no texture is listed in `images_pending`.
 - **`audit.py`** (#106): every `prefab` / `texture` a lab references (grouped ignoring case;
   `demoPrefab` excluded; clip changes can't set either), with uses, text on the object and its
-  behaviour components (both also from clip changes, by `target`), narration sentences that mention it and the hierarchical
-  `purpose`. Matches `lab_metrics.analyze_assets` on all wave-2 labs.
+  behaviour components (both also from clip changes, by `target`), narration sentences that mention it, the hierarchical
+  `purpose`, and `bare_objects` (its objects with no behaviour component). Matches `lab_metrics.analyze_assets` on all wave-2 labs.
 - **`routing.py`** (#106): one LLM call per lab (`LabAssetPlan`) for the assets the library
   doesn't have: description, `must_be_right`, search keywords, **form** and **route** (chosen
   by form, never by subject; model routes `shape` / `ui` / `search` / `composite` /
@@ -478,7 +507,10 @@ not reused. Built so far:
   `impossible` for behaviour named as an asset: those are `flagged` for a reviewer in the
   manifest's `review_items`, never provided), `same_as` merges. Checked under a `routing_scope` ContextVar (one error for all problems → one
   reask). Same client/guards/tracker as every entry point; default model Claude Haiku 5.5.
-  A builder route also carries `builder_input` and `builder_options` (checked against the builder).
+  A builder route also carries `builder_input` and `builder_options` (checked against the builder);
+  a `shape` route carries `shape` (one of `shapes.SHAPES`, reasked if missing) and a `ui` route may
+  carry `implied_behaviour`. A `ui` asset with implied behaviour whose objects have no component
+  stays `planned` but is listed in `review_items` with `"gap": "implied_behaviour"` (#109).
   **`builders.py`**: the builder plug-in interface (`BuilderInfo` with description, needs,
   options and `build(request, out_dir) -> BuildResult`) and `registry()`, loaded lazily.
 - **`molecule.py`** (#111): the `molecule` builder. PubChem (name, else formula) → its 3D
@@ -570,8 +602,9 @@ not reused. Built so far:
 - **`smoke_test.py`**: offline (mock download server, throwaway library, fake LLM, the
   real client against a mock Anthropic server, the molecule builder against a mock
   PubChem, the structure builders against a mock PDB and COD, search against mock Poly Haven / GitHub / NASA servers with a fake vision
-  ranker, and the composite builder with a fake plan and review LLM plus the real client
-  against a mock Anthropic server; never the real library).
+  ranker, the composite builder with a fake plan and review LLM plus the real client
+  against a mock Anthropic server, and the shapes, their seeding and the lab rewrite with a fake
+  text writer, on every wave-2 lab; never the real library).
 
 
 

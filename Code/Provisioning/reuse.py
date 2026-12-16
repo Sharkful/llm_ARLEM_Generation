@@ -53,9 +53,10 @@ DECISIONS = {
     "none": "nothing in the library is this asset; it will be planned and provided. Related is not "
             "enough: a heart is not a lung, an Earth map is not a Mars map.",
 }
-# A textured_shape is one of the shapes the headset makes itself (Unity's primitives,
-# routing.HEADSET_PRIMITIVES): the shapes Unity lacks (arrow, torus, ...) aren't
-# provided yet (#109, Sharkful/Quest3_CyberAR#39), so an asset needing one is planned.
+# A textured_shape is one of the shapes the headset builds itself
+# (routing.HEADSET_PRIMITIVES, the twelve in Code/HEADSET_CONTRACT.md). The one shape
+# still provided as a model, the thin ring, is a library entry (shapes.py, #109), so
+# the judge reuses it like any other model ("reuse").
 SHAPES = HEADSET_PRIMITIVES
 
 _WORD = re.compile(r"[a-z0-9]+")

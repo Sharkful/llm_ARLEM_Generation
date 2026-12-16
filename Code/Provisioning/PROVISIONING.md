@@ -180,6 +180,11 @@ are offered as `builder:<name>` routes by their own descriptions, needs and opti
 A builder route also gives `builder_input` (what the builder needs, e.g. the compound's
 name) and `builder_options` (only options that builder declares, e.g. `lone_pairs`);
 a builder route without an input, or with an unknown option, is reasked.
+A `shape` route also gives `shape` (one of the headset's shapes or the thin ring,
+§ Simple shapes; listed in the prompt with what each is at scale 1), and a `ui` route
+may give `implied_behaviour`: what the asset's name or use implies students do with it
+(drag a slider, press a button), or null when it only shows information. Both are
+optional in the tool schema; a shape route without a listed shape is reasked.
 
 | Kind | Forms | Routes |
 |---|---|---|
@@ -193,6 +198,13 @@ route, reason, description, objects); nothing is provided for them. An asset mer
 (`same_as`) into a flagged asset is flagged too, with its `same_as` and the target's
 route and reason (`review_route`, `review_reason`), so its objects reach the reviewer
 with the reason that actually flagged them.
+
+**Implied behaviour (#109).** A `ui` asset is provided either way (a panel with text),
+so it stays `planned`. But when its plan gives `implied_behaviour` and some of its
+objects carry no behaviour component (the audit's `bare_objects`: every object of the
+asset, not only the 8 kept uses), `review_items` gets an entry with `"route": "ui"`,
+`"gap": "implied_behaviour"`, the reason and those objects, and the asset record a
+`behaviour_gap`. An asset merged into such a `ui` asset is checked the same way.
 
 The response is checked under `routing_scope` (a ContextVar, like
 `asset_plan_validation`): every listed asset planned exactly once. An asset is a kind
@@ -232,10 +244,7 @@ general answer rather than a special route for each case:
   stop naming behaviour as prefabs, belongs with library-aware generation (#117).
   How the move to a component works is still open.
 
-## Simple shapes (#109)
-
-*Decided 2026-12-15, not yet in the code: `routing.py` still offers six headset
-shapes and describes the other six as provided models, until #109 changes it.*
+## Simple shapes (#109, built)
 
 The headset builds **sphere, cube, plane, quad, cylinder, capsule, arrow, cone,
 torus, dome, grid and panel** itself and applies the lab's `scale` and `color`; no
@@ -245,6 +254,43 @@ provided as a model in the library is a **thin ring** (an orbit line): the heads
 torus has a thick tube that scaling can't thin. A shape can also carry an image (a
 planet map on a sphere). The names, sizes and directions are in
 `Code/HEADSET_CONTRACT.md` (#105), which decides.
+
+`shapes.py` holds both groups:
+
+- **Headset shapes** (`shapes.HEADSET_PRIMITIVES`, which `routing.HEADSET_PRIMITIVES`
+  and `reuse.SHAPES` follow): the twelve above. `shapes.PRIMITIVE_PREFABS` names them
+  `<shape>Primitive`; the smoke test keeps it equal to `bundle.PRIMITIVES`. The route
+  prompt lists each with what it is at scale 1.
+- **The thin ring** (`shapes.PROVIDED`: `ring`, library id `shape_ring`, prefab
+  `ringShape`, shipped as `Models/ringShape.glb`): a torus with a 0.012 tube lying
+  flat in the XZ plane, 1 across. Built by code (numpy; exported with `trimesh`) in
+  the model convention, closed, with one white material named `tint`, which the
+  headset paints with the lab's `color`. The same parameters give the same bytes.
+  `python "Code/Provisioning/shapes.py" list` shows every shape; `shapes.py build ring
+  --out <folder>` builds it to check by eye.
+- **In the seed list.** The ring is a `seed_assets.json` entry with
+  `"build": {"builder": "shape", "shape": "ring", "params": {...}}` instead of a
+  download. `library.py seed` builds it (model and thumbnail), stores it CC0-1.0 with
+  provenance `method: builder`, `builder: shape`, the builder version and the
+  parameters as `record_id`, and rebuilds it only when its parameters or
+  `shapes.VERSION` changed or its files are missing or damaged. So a lab name aliased
+  to it (`orbitRingPrefab` → `shape_ring`) is found by name with no call, and the
+  reuse judge can reuse it like any other model entry.
+- **The planet set** is the 15 Solar System Scope maps already in the seed list (§
+  Library), each with a thumbnail: a planet is a headset sphere with its map
+  (`textured_shape`, § Reuse), so no planet model is stored.
+- **With an image.** A shape routed with the form `textured_primitive` needs an
+  image. If the lab gave the object a `texture`, that texture is its own asset and is
+  provided as one (library, or texture search). If not, the rewrite lists the asset in
+  `images_pending` with its search keywords and leaves the plain shape; searching
+  that image is wired in with the full run (#113). Real places are never faked.
+- **Directions are the headset's, not the lab's.** The lab wrote its rotation for a
+  prefab it invented, so nothing says which way that prefab pointed. The rewrite
+  keeps the lab's `eulerAngles` as they are; the headset's arrow points +Z at no
+  rotation. Whether generated arrows then point the right way is for headset testing
+  (and for library-aware generation, #117, to tell the model).
+
+`rewrite_lab.py` (§ Rewriting shapes and UI-like objects) applies this to a lab.
 
 **Colliders:** a behaviour that needs a collider (for example `pointerReceiver`)
 sets one up when it is added, on the headset. A primitive uses its own mesh; a more
@@ -355,8 +401,9 @@ author and sha256. Today that is the 15 real Solar System Scope 2k maps (CC-BY 4
 "based on NASA elevation and imagery data"): Sun, Mercury, Venus surface and
 atmosphere, Earth day, night and clouds, Moon, Mars, Jupiter, Saturn, Uranus,
 Neptune, stars, and stars with the Milky Way. Its `_fictional` dwarf-planet maps,
-the PNG ring map and the TIF normal and specular maps are left out. The build
-parameters of the provided shapes join it in #109. Seeding:
+the PNG ring map and the TIF normal and specular maps are left out. The thin
+ring is in it too, with its build parameters instead of a download
+(§ Simple shapes). Seeding:
 
 - downloads only what is missing or doesn't match its pin, and checks the file on
   disk, not just the index;
@@ -421,10 +468,10 @@ route, so only what the library lacks is planned:
    - `reuse`: a library entry of the same kind *is* this asset; the lab's `color` and
      `scale` adapt it (`adapt` says how). A model may also take a library texture
      (`texture_id`), e.g. a built-in sphere with a planet map.
-   - `textured_shape`: a model that is one of the primitives the headset makes today
-     (sphere, cube, plane, capsule, cylinder, quad: `routing.HEADSET_PRIMITIVES`, § Simple
-     shapes) with a library texture on it: a planet map on a sphere. The shapes Unity
-     lacks aren't offered until #109 provides them.
+   - `textured_shape`: a model that is one of the shapes the headset builds itself
+     (`routing.HEADSET_PRIMITIVES`, § Simple shapes) with a library texture on it: a
+     planet map on a sphere. The thin ring is a library entry (#109), so the judge
+     takes it with `reuse`, like any other model.
    - `none`: nothing in the library is this asset (related is not enough: a heart is
      not a lung, an Earth map is not a Mars map). It goes on to describe and route,
      and its reason stays in the manifest for a reviewer.
@@ -835,7 +882,7 @@ python "Code/Provisioning/build_composites.py" <run folder>
 - Exit codes: **0** every asset built (or accepted by a person and saved); **1** some need review, failed or couldn't be
   saved; **2** bad input or environment.
 
-## UI-like prefabs (#109)
+## UI-like prefabs (#109, built)
 
 The headset has no panel prefab. A UI-like object (`summaryPanelPrefab`,
 `historyPanelPrefab`, `sliderPrefab`) is replaced in the bundled lab by:
@@ -852,6 +899,87 @@ When the name implies behaviour the lab never gave the object (a `controlPanelPr
 or `sliderPrefab` with no components), the gap is flagged for a reviewer in
 `review_items` (§ Behaviour named as an asset). This mapping is a first try, judged
 in headset testing.
+
+How `rewrite_lab.py` does it:
+
+- **The panel keeps the object's name**, position, rotation, scale, color, parent and
+  every non-text component, so clip changes still reach it without being touched.
+  Only its `prefab` changes. `--panel auto` (default) picks the shape from the lab's
+  scale: when the scale is itself a board, bar or slab (smallest side at most half the
+  largest, e.g. `[0.6, 0.4, 0.02]`), a headset `cube` takes exactly that size; a
+  roughly uniform scale says nothing about the board, so the headset's `panel`
+  (`panelPrimitive`: rounded corners, 0.02 thick, front facing -Z) gives it one.
+  `--panel cube|panel|quad` forces one.
+- **Text the lab wrote is kept exactly.** A `TextMeshProComponent` on the object moves,
+  unchanged, to a `textPrefab` child (`<name>Text`); text a clip change puts on the
+  object moves to a change on that child (a change with nothing else left is
+  dropped). An object whose text only arrives in a later clip gets an empty label
+  until then.
+- **One LLM call per lab** (`PanelTexts`, through `llm.TrackedLLM`; default Claude
+  Haiku 5.5, `--model`) writes a title (at most 60 characters) and a body (at most
+  320) for the panels with no text at all, from the lab's objectives, the module, its
+  narration, the plan's description and implied behaviour, the object's components
+  and the panel's size. Checked under `panel_text_scope` (every listed panel once,
+  the lengths; one error for all problems). `--no-llm`, or a failed call (exit 1),
+  gives such a panel its object name as a title, and the results say so
+  (`text_source`: `lab`, `clips`, `llm` or `name`).
+- **Layout, by code.** Text sits 5 mm off the panel's -Z face (its front in the
+  contract: z = -0.01 on `panelPrimitive` before the lab's scale), or on top, turned to lie flat (`eulerAngles [90, 0,
+  0]`), when the lab laid the panel flat (thinnest in Y). A title takes the top 28 % of
+  the text area and the body the rest; lines are wrapped by code at the largest line
+  height that fits (8 % margins, an average glyph 0.55 line heights wide), and a text
+  that can't fit above 3.5 % of the panel's height is marked `overflow`. A child
+  inherits its parent's scale, so the child's scale divides it out (the text keeps
+  its shape on a non-uniform panel) and sets the size: font size 30 with "72 pt is 1
+  m tall" from the schema, which the moon lab's own labels contradict (the contract's
+  open point 4), so the size is the least certain part. Text is near-black on a light panel and white on a dark
+  one (colors written 0 to 1 are read as such; the text's own color is written
+  0-255). All of this is a first try: the text's pivot and its real size are to be
+  judged on the headset.
+- **Implied behaviour.** An object whose asset has `implied_behaviour` and that
+  carries no behaviour component is listed in the results' `review_items`, as the dry
+  run's manifest lists it per asset.
+
+## Rewriting shapes and UI-like objects (#109, built)
+
+`rewrite_lab.py` is the stepping stone for the bundled lab's shape and UI objects
+until the full run (#113) rewrites everything:
+
+```
+python "Code/Provisioning/rewrite_lab.py" "Artifacts/Data/Provisioning/testing/<run>"
+    [--no-llm] [--model KEY] [--panel auto|cube|panel|quad] [--lab PATH]
+    [--library PATH] [--no-preview]
+```
+
+It reads a dry-run manifest (status `planned`) and the lab it names, and writes a
+copy; the original is never edited. Per asset, by its status in the plan:
+
+| In the plan | The object's `prefab` / `texture` becomes |
+|---|---|
+| `available` (name or alias hit) | the library entry's name (`orbitMarkerPrefab` → `ringShape`, the ring model) |
+| `reused`: `reuse` | the entry's name, and the library texture's name if one was chosen |
+| `reused`: `textured_shape` | the primitive's prefab and the library texture's name |
+| `planned`, route `shape` | the shape's prefab (`arrowPrimitive`, ...; `ringShape` for the ring); scale, color, texture and components stay |
+| `planned`, route `ui` | a panel plus text children (§ UI-like prefabs) |
+| `merged` | whatever its `same_as` target becomes |
+| anything else (`search`, `composite`, a builder, flagged) | left as it is, and counted (#113) |
+
+Output in the run folder: `rewritten/<lab file name>` (the lab),
+`rewrite_results.json` (per asset what its objects became; per panel its shape, text,
+text source and line heights; `review_items`; `images_pending`; the text call's
+record with cost; the shape names used; the checks) and `preview/ui_panels.png`
+(every panel drawn flat with its text, to review without a headset). Two checks must
+pass or nothing is written (exit 1): the copy validates as a json_lab `Lab`, and no
+component was lost or invented other than the text this step wrote, with every
+non-text component still on its object. Exit codes: 0 rewritten; 1 the text call
+failed or a check failed; 2 bad input.
+
+With a plan made by rule (names that say panel, arrow, ring and so on), all 104 full
+wave-2 labs rewrite into valid labs with every component kept (147 panels, 444 shape
+objects); the smoke test repeats this. A live plan and a look on the headset or at
+the preview are still owed. The rewritten lab is not a bundle yet: copying
+`Models/ringShape.glb` and the textures in, the credits file and converting 0-1
+colors (`bundle.normalize_colors`) come with the full run (#113).
 
 ## Output
 
@@ -1124,7 +1252,7 @@ APIs before building against any of them.
 | #106 | Audit, describe and route; `--dry-run` |
 | #107 | Asset library, seed list, built-ins, planet maps |
 | #108 | Reuse matcher |
-| #109 | Simple shapes (headset primitives + provided shapes, with images), UI mapping |
+| #109 | Simple shapes (the headset's shapes + the thin ring, with images), UI mapping, `rewrite_lab.py` |
 | #110 | Search, ranked top 10, auto-pick |
 | #111 | Builder interface; `molecule` builder |
 | #112 | Composite builder with vision review |
