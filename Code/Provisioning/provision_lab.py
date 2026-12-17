@@ -30,7 +30,9 @@ The plan is saved as ``provisioning_manifest.json`` in
 
 ``--save`` stores what was built, found and assembled in the library (with the lab's
 names as aliases). ``--bundle FOLDER`` adds to an existing bundle folder (e.g. one
-narration made) instead of a new one in the run folder. ``--resume`` reruns a folder
+narration made) instead of a new one in the run folder; ``--narrate PROVIDER`` narrates
+the lab first (``narrate_lab.py``, into ``<run>/narration/``) and adds to that bundle,
+so one zip has the audio and the models. ``--resume`` reruns a folder
 with its saved settings: each step skips what it already decided.
 
 Exit codes, dry run: 0 planned (or audited, with --no-llm); 1 the reuse judge or the
@@ -419,7 +421,8 @@ def run_dir_for(input_path: Path, run_group: Optional[str], stamp: str) -> Path:
 
 
 def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = None,
-         output_root: Optional[Path] = None) -> int:
+         output_root: Optional[Path] = None, tts_provider=None) -> int:
+    """The CLI. ``tts_provider`` replaces narration's voice client (tests)."""
     ap = argparse.ArgumentParser(description="Provision a lab's models and textures: plan, build, "
                                              "search, assemble, rewrite and bundle.")
     ap.add_argument("lab", nargs="?", help="a json_lab *_output.json")
@@ -432,6 +435,9 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
                     help="full run: add to this existing bundle folder (e.g. narration's) instead of "
                          "a new one in the run folder")
     ap.add_argument("--bundle-name", help="full run: the bundle folder and zip name (default from labId)")
+    ap.add_argument("--narrate", metavar="PROVIDER",
+                    help="full run: narrate the lab first with this voice service (narrate_lab.py's "
+                         "defaults; its key in .env) and put the models into that bundle")
     ap.add_argument("--panel", choices=("auto", "cube", "panel", "quad"), default="auto",
                     help="full run: the shape a UI-like object becomes (rewrite_lab.py --panel)")
     ap.add_argument("--no-llm", action="store_true",
@@ -455,9 +461,10 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
 
     if args.resume:
         if args.lab or args.dry_run or args.save or args.bundle or args.bundle_name or args.no_llm \
-                or args.no_reuse or args.save_aliases or args.library or args.metrics or args.run_group:
+                or args.no_reuse or args.save_aliases or args.library or args.metrics or args.run_group \
+                or args.narrate:
             return fail("--resume takes only the run folder (its settings are saved)")
-        return resume(Path(args.resume), call_fn=call_fn)
+        return resume(Path(args.resume), call_fn=call_fn, tts_provider=tts_provider)
     if not args.lab:
         return fail("give a lab (a json_lab *_output.json), or --resume <run folder>")
     if not args.dry_run and args.no_llm:
@@ -466,6 +473,22 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         return fail("--save, --bundle and --bundle-name are for the full run, not --dry-run")
     if args.bundle and not Path(args.bundle).is_dir():
         return fail(f"--bundle {args.bundle}: no such folder")
+    if args.narrate:
+        if args.dry_run or args.bundle:
+            return fail("--narrate is for the full run, and makes its own bundle (not with --bundle)")
+        narrate_lab = _narration()
+        if args.narrate not in narrate_lab.tts.PROVIDERS:
+            return fail(f"--narrate takes one of {', '.join(sorted(narrate_lab.tts.PROVIDERS))}")
+        if tts_provider is None:   # before any paid call: the voice service's SDK and key
+            try:
+                from dotenv import load_dotenv
+                load_dotenv(PROJECT_ROOT / ".env")
+            except ImportError:
+                pass
+            try:
+                narrate_lab.check_environment(narrate_lab.tts.PROVIDERS[args.narrate])
+            except narrate_lab.InputError as exc:
+                return fail(f"--narrate {args.narrate}: {exc}")
     if args.run_group and not _RUN_GROUP.match(args.run_group):
         return fail("--run-group may use only letters, digits, '_' and '-'")
     if args.save_aliases and (args.no_llm or args.no_reuse):
@@ -554,7 +577,7 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         manifest["run"] = {"status": "running", "settings": {
             "library": args.library, "model": args.model, "save": args.save,
             "bundle": str(Path(args.bundle).resolve()) if args.bundle else None,
-            "bundle_name": args.bundle_name, "panel": args.panel}, "runs": []}
+            "bundle_name": args.bundle_name, "panel": args.panel, "narrate": args.narrate}, "runs": []}
     library.write_json_atomic(manifest_path, manifest)
 
     _print_plan(manifest)
@@ -569,13 +592,13 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         return 1
     if args.dry_run:
         return 0
-    return full_run(run_dir, call_fn=call_fn)
+    return full_run(run_dir, call_fn=call_fn, tts_provider=tts_provider)
 
 
 # ── The full run (#113) ───────────────────────────────────────────────
 
 
-def resume(path: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
+def resume(path: Path, *, call_fn: Optional[llm.CallFn] = None, tts_provider=None) -> int:
     manifest_path = path / MANIFEST if path.is_dir() else path
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -593,7 +616,7 @@ def resume(path: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
         print(f"error: its plan's status is {manifest.get('status')!r}: start a new run", file=sys.stderr)
         return 2
     print(f"resuming {_rel(manifest_path.parent)}")
-    return full_run(manifest_path.parent, call_fn=call_fn)
+    return full_run(manifest_path.parent, call_fn=call_fn, tts_provider=tts_provider)
 
 
 def _step(label: str, fn, argv: list[str], **kwargs) -> int:
@@ -624,7 +647,18 @@ def _cost(summary) -> float:
         return 0.0
 
 
-def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
+NARRATION = "narration"   # the full run's own narration run folder (--narrate)
+
+
+def _narration():
+    narration = str(PROJECT_ROOT / "Code" / "Narration")
+    if narration not in sys.path:
+        sys.path.append(narration)
+    import narrate_lab
+    return narrate_lab
+
+
+def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None, tts_provider=None) -> int:
     """Build, search, assemble, rewrite and bundle a planned run folder; record it in
     the manifest's ``run`` part. Each step resumes on its own (what it decided earlier
     is kept), so this is also what ``--resume`` does."""
@@ -657,15 +691,31 @@ def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
             got = package._read(path).get("llm") or {}
             spent[name] = (sum(_cost(v) for v in got.values()) if name == "composite" else _cost(got))
 
-    def stop(code: int, reason: str) -> int:
-        manifest["run"].update(status="failed", reason=reason, steps=steps)
+    def stop(code: int, reason: str, status: str = "failed") -> int:
+        manifest["run"].update(status=status, reason=reason, steps=steps)
         manifest["run"].setdefault("runs", []).append({"started": started, "finished": _now(),
-                                                       "status": "failed", "llm_cost_usd": dict(spent)})
+                                                       "status": status, "llm_cost_usd": dict(spent)})
         manifest["run"]["llm_cost_usd"] = _total_cost(manifest)
         library.write_json_atomic(manifest_path, manifest)
         print(f"error: {reason}", file=sys.stderr)
         return code
 
+    bundle_dir = Path(settings["bundle"]) if settings.get("bundle") else None
+    if settings.get("narrate"):   # first: it makes the bundle the models then go into
+        narrate_lab = _narration()
+        nar_dir = run_dir / NARRATION
+        nar_manifest = nar_dir / narrate_lab.MANIFEST
+        if nar_manifest.is_file():
+            argv, kw = ["--resume", str(nar_dir)], {}
+        else:
+            argv = [str(lab_path), "--provider", settings["narrate"]] + \
+                   (["--bundle-name", settings["bundle_name"]] if settings.get("bundle_name") else [])
+            kw = {"run_dir": nar_dir}
+        steps["narration"] = _step("narrate", narrate_lab.main, argv, provider=tts_provider, **kw)
+        narrated = package._read(nar_manifest)
+        if narrated:
+            spent["narration"] = float((narrated.get("totals") or {}).get("this_run_cost_usd") or 0)
+            bundle_dir = nar_dir / ((narrated.get("bundle") or {}).get("folder") or "")
     if any(r.startswith("builder:") for r in routes):
         step("build", "build", build_assets.main, common + save)
     if routes.get("search"):
@@ -680,6 +730,9 @@ def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
     bad = [name for name, code in steps.items() if code == 2]
     if bad:
         return stop(2, f"the {', '.join(bad)} step stopped on bad input or environment (see above)")
+    if steps.get("narration", 0) != 0:   # its bundle has no zip and lacks audio: nothing to add to yet
+        return stop(1, "narration didn't finish (see above): --resume retries it, then bundles",
+                    status="incomplete")
 
     print("\n== rewrite and bundle ==")
     try:
@@ -689,7 +742,7 @@ def full_run(run_dir: Path, *, call_fn: Optional[llm.CallFn] = None) -> int:
         record = package.finish(run_dir, manifest, lab, lab_path, store=store, names=names,
                                 identity=identity, model=settings.get("model") or llm.DEFAULT_MODEL,
                                 panel=settings.get("panel") or "auto",
-                                bundle_dir=Path(settings["bundle"]) if settings.get("bundle") else None,
+                                bundle_dir=bundle_dir,
                                 bundle_name=settings.get("bundle_name"), call_fn=call_fn)
     except (audit.InputError, library.LibraryError, OSError, ValueError) as exc:
         return stop(2, str(exc))

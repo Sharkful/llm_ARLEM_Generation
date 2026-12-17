@@ -892,7 +892,10 @@ def _dry_run(settings: Settings) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, run_dir: Path | None = None, provider=None) -> int:
+    """The CLI. ``run_dir`` replaces the new run folder's default place (provisioning's
+    full run narrates into its own folder); ``provider`` replaces the real voice client
+    (tests), so no key is needed."""
     ap = argparse.ArgumentParser(description="Narrate a finished lab into its resources zip (#93).")
     ap.add_argument("lab", nargs="?", type=Path, help="a json_lab *_output.json")
     ap.add_argument("--provider", choices=sorted(tts.PROVIDERS))
@@ -968,8 +971,9 @@ def main(argv: list[str] | None = None) -> int:
             base = NARRATION_ROOT / args.run_group if args.run_group else NARRATION_ROOT
             mode = (f"llm-{settings.spoken_form_model}" if settings.spoken_form == "llm"
                     else settings.spoken_form)
-            run_dir = base / f"{stem}_{args.provider}_{mode}_{stamp}"
-        api_key = None if args.text_only else check_environment(tts.PROVIDERS[settings.provider])
+            run_dir = Path(run_dir) if run_dir is not None else base / f"{stem}_{args.provider}_{mode}_{stamp}"
+        api_key = None if args.text_only or provider is not None else \
+            check_environment(tts.PROVIDERS[settings.provider])
         if settings.spoken_form == "llm":
             check_spoken_form_environment(settings.spoken_form_model)
         load_lab(settings.input_path)  # fail before creating a run folder
@@ -982,7 +986,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'Spoken text for' if args.text_only else 'Narrating'} "
               f"{_rel(settings.input_path)} -> {_rel(run_dir)}")
         return run(settings, run_dir, overwrite=args.overwrite, api_key=api_key,
-                   text_only=args.text_only)
+                   text_only=args.text_only, provider=provider)
     except InputError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

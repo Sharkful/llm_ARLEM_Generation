@@ -110,6 +110,7 @@ Provisioning (models and textures for labs: the asset library, the plan, simple 
 # 1 incomplete/invalid (resume it), 2 bad input, 3 needs review (placeholders shipped). --save stores what it made.
 python "Code/Provisioning/provision_lab.py" "Artifacts/Data/Benchmark/Outputs/<run>_output.json" --run-group testing
 python "Code/Provisioning/provision_lab.py" "<lab>_output.json" --bundle "Artifacts/Data/Narration/testing/<run>/<Name>Lab"   # add to narration's bundle
+python "Code/Provisioning/provision_lab.py" "<lab>_output.json" --narrate gemini --run-group testing   # narrate first (<run>/narration/), one zip with audio and models
 python "Code/Provisioning/provision_lab.py" --resume "Artifacts/Data/Provisioning/testing/<run>"
 # --dry-run: audit + library lookup + reuse judge + describe and route (two LLM calls); builds nothing.
 # --no-llm stops after the audit (no key); --no-reuse skips the judge; --save-aliases saves its matches.

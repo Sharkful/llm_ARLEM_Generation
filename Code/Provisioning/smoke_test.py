@@ -4143,11 +4143,12 @@ def part13(tmp: Path) -> None:
               f"--resume redoes nothing already decided: no LLM call, builds kept ({dict(seen['calls'])})")
         code2, _ = run("--resume", str(run_dir), "--save")
         check(code2 == 2, "--resume takes only the run folder")
-        check(m2["run"]["runs"][1]["llm_cost_usd"] == {}
+        check(not any(m2["run"]["runs"][1]["llm_cost_usd"].values())
               and provision_lab._total_cost({"llm": None, "run": {"runs": [
                   {"llm_cost_usd": {"composite": 0.4}}, {"llm_cost_usd": {"composite": 0.05, "search": 0.01}}]}})
               == {"plan": 0.0, "search": 0.01, "composite": 0.45, "rewrite": 0.0},
-              "each run records only its own spend; the run's cost is the sum over every run")
+              f"each run records only its own spend; the run's cost is the sum over every run "
+              f"({m2['run']['runs'][1].get('llm_cost_usd')})")
 
         # A rewrite that fails its checks leaves the earlier bundle (folder, zip, record) as it was.
         zip_before = zip_path.read_bytes()
@@ -4244,6 +4245,48 @@ def part13(tmp: Path) -> None:
         check(code == 1 and json.loads((narrated / names.folder / names.json_file).read_text(encoding="utf-8")) == nb
               and (narrated / names.zip_file).is_file(),
               "...a failed rewrite leaves narration's lab JSON and zip as they were")
+
+        # --narrate: narration first, into the run folder, then the models go into its bundle.
+        import tts as voice
+
+        class FakeVoice:
+            def __init__(self):
+                self.calls = []
+
+            def synthesize(self, text):
+                self.calls.append(text)
+                return voice.Synthesis(b"\0\0" * 4800, 10, 100, "gpt-4o-mini-tts-2025-12-15")
+
+        fv = FakeVoice()
+
+        def run_narrated(*args):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                code = provision_lab.main(list(args), call_fn=fake, output_root=base / "out", tts_provider=fv)
+            return code, buf.getvalue()
+
+        code, text = run_narrated(str(lab_path), "--library", str(base / "library"), "--run-group", "tn",
+                                  "--narrate", "openai", "--bundle-name", "FullTransmissionLab")
+        run_n = sorted((base / "out" / "tn").iterdir())[-1]
+        mn = json.loads((run_n / provision_lab.MANIFEST).read_text(encoding="utf-8"))
+        nfolder = run_n / provision_lab.NARRATION / "FullTransmissionLab"
+        nzip = run_n / provision_lab.NARRATION / "FullTransmissionLab.zip"
+        njson = sorted(nfolder.glob("*.json"))
+        nlab = json.loads(njson[0].read_text(encoding="utf-8")) if len(njson) == 1 else {"modules": [{"clips": [{}]}]}
+        nreport = bundle.validate_bundle(nzip) if nzip.is_file() else None
+        check(code == 3 and len(fv.calls) == 1 and nreport is not None and nreport.ok
+              and (nfolder / "Audios" / "c1_voice.wav").is_file() and (nfolder / "Models" / "heartPrefab.glb").is_file()
+              and nlab["modules"][0]["clips"][0].get("audioClip") == "c1_voice"
+              and mn["run"]["steps"].get("narration") == 0 and "narration" in mn["run"]["llm_cost_usd"]
+              and not mn["run"]["bundle"].get("audio_removed"),
+              f"--narrate narrates first, then the models go into its bundle: audio and models in one zip (exit {code})")
+        code, _ = run_narrated("--resume", str(run_n))
+        check(code == 3 and len(fv.calls) == 1 and bundle.validate_bundle(nzip).ok,
+              "...a resume narrates nothing again and bundles the same")
+        check([run_narrated(str(lab_path), "--narrate", "openai", "--bundle", str(nfolder))[0],
+               run_narrated(str(lab_path), "--narrate", "nobody")[0],
+               run_narrated(str(lab_path), "--narrate", "openai", "--dry-run")[0]] == [2, 2, 2],
+              "--narrate with --bundle, an unknown voice service, or --dry-run exits 2")
 
         # Everything provided: exit 0.
         seen["valve_passes"] = True

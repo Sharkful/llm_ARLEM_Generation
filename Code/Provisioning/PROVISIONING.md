@@ -1144,7 +1144,7 @@ The plan (#106, #108), `--dry-run`:
 ```
 python "Code/Provisioning/provision_lab.py" <lab_output.json>
     [--model KEY] [--library PATH] [--run-group NAME] [--save]
-    [--bundle FOLDER] [--bundle-name NAME] [--panel auto|cube|panel|quad]
+    [--bundle FOLDER | --narrate PROVIDER] [--bundle-name NAME] [--panel auto|cube|panel|quad]
     [--no-reuse] [--save-aliases]
 python "Code/Provisioning/provision_lab.py" --resume <run folder>
 ```
@@ -1198,6 +1198,12 @@ unexpected error counts as failed (exit 1): the run goes on and is recorded.
 
 - `--save` stores what was built, found and assembled in the library (each step's
   `--save`).
+- `--narrate PROVIDER` (`gemini` or `openai`) narrates the lab first, with
+  `narrate_lab.py`'s defaults, into `<run>/narration/`, then adds the models to that
+  bundle: one zip with audio and models. The voice key is checked before any paid
+  call; `--resume` resumes the narration too (no clip is voiced again); a narration
+  that doesn't finish leaves the run `incomplete` (exit 1). Its spend is recorded as
+  `narration` beside the LLM costs.
 - `--bundle FOLDER` adds to an existing bundle folder, e.g. one narration made: its
   lab JSON (with narration's clip names) is the lab rewritten, kept the first time in
   `<run>/bundle_source/` (with the bundle's own `CREDITS.txt`, kept ahead of the
