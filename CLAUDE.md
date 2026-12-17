@@ -102,9 +102,16 @@ python "Code/Narration/bundle.py" validate "<Name>Lab.zip"   # --complete: every
 python "Code/Narration/smoke_test.py"   # offline check, no API keys (fake TTS + mock OpenAI/Gemini)
 ```
 
-Provisioning (models and textures for labs; so far the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders and search, #106-#112, #114):
+Provisioning (models and textures for labs: the asset library, the plan, simple shapes and UI mapping, the molecule, structure and composite builders, search and simplifying, and the full run that bundles it all, #106-#114):
 
 ```bash
+# The full run: plan, build, search (simplifying), assemble, rewrite a copy of the lab and bundle it:
+# <run>/<Name>Lab/ (Models/, Textures/, CREDITS.txt, lab JSON) + <Name>Lab.zip, validated. Exit 0 complete,
+# 1 incomplete/invalid (resume it), 2 bad input, 3 needs review (placeholders shipped). --save stores what it made.
+python "Code/Provisioning/provision_lab.py" "Artifacts/Data/Benchmark/Outputs/<run>_output.json" --run-group testing
+python "Code/Provisioning/provision_lab.py" "<lab>_output.json" --bundle "Artifacts/Data/Narration/testing/<run>/<Name>Lab"   # add to narration's bundle
+python "Code/Provisioning/provision_lab.py" "<lab>_output.json" --narrate gemini --run-group testing   # narrate first (<run>/narration/), one zip with audio and models
+python "Code/Provisioning/provision_lab.py" --resume "Artifacts/Data/Provisioning/testing/<run>"
 # --dry-run: audit + library lookup + reuse judge + describe and route (two LLM calls); builds nothing.
 # --no-llm stops after the audit (no key); --no-reuse skips the judge; --save-aliases saves its matches.
 # Output: Artifacts/Data/Provisioning/[<run group>/]<lab>_<ts>/
@@ -121,6 +128,7 @@ python "Code/Provisioning/crystal.py" "halite NaCl" --out <folder>             #
 # auto-pick, keep the top 10 (search_results.json); --no-vision (no key), --choose NAME=RANK, --save.
 python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>"
 python "Code/Provisioning/search_assets.py" "Artifacts/Data/Provisioning/testing/<run>" --choose heartPrefab=2 --save
+python "Code/Provisioning/normalize.py" <model.glb> --out <folder>   # simplify/normalize one model to check by eye (#113)
 # Assemble what a dry run routed to composite (and, with --from-search, what search found no match for):
 # an LLM part plan, built by code, reviewed by a vision call, repaired once (composite_results.json,
 # composite/<asset>/). --rebuild NAME builds an edited plan.json with no plan call; --no-review; --redo; --save.
@@ -428,10 +436,13 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   `STYLE_INSTRUCTION`).
   - OpenAI `gpt-4o-mini-tts-2025-12-15`/`marin`: PCM over SSE, because only the
     `speech.audio.done` event reports usage.
-  - Gemini `gemini-3.8-flash-tts`/`Charon`: style in `Part.speech_metadata.style`;
+  - Gemini `gemini-3.8-flash-tts`/`Charon`: style in `Part.speech_metadata.style`, which only
+    the `v1beta` API has, so the client asks for it (google-genai 3.0 made `v1` the default);
     raw PCM or WAV accepted, never resampled. Needs `google-genai>=2.25.0` (pinned as a
     floor in `requirements.txt`, because instructor's extra allows >=1.5.0); the CLI
-    checks it.
+    checks it. `openai` is pinned below 3: openai 3 uses httpx2 and refuses the
+    `httpx.Timeout` this client and `benchmark.py`'s GPT clients pass (moving it means the
+    #44 gates, like instructor).
   - The SDK clients never retry. Every request has a 90 s limit (`REQUEST_TIME_LIMIT`,
     raising `TTSTimeout`): a hard watchdog for OpenAI's streamed reply; for Gemini's
     one-piece reply, the SDK timeout (per wait, not a strict total) plus a server
@@ -495,7 +506,7 @@ not reused. Built so far:
   -Z face, the top of a panel lying flat, or the -X face of a board thin in X; a label a later clip fills is sized for that text) and is a first try for headset testing (text size
   is the contract's open point). Nothing is
   written unless the copy is a valid `Lab` with no component lost. Other routes' objects are
-  left for #113; a textured shape with no texture is listed in `images_pending`.
+  left as they are by this CLI; the full run passes what it made and found (`rewrite_run(provided=...)`); a textured shape with no texture is listed in `images_pending`.
 - **`audit.py`** (#106): every `prefab` / `texture` a lab references (grouped ignoring case;
   `demoPrefab` excluded; clip changes can't set either), with uses, text on the object and its
   behaviour components (both also from clip changes, by `target`), narration sentences that mention it, the hierarchical
@@ -548,8 +559,10 @@ not reused. Built so far:
   GLB, its triangle count from the file name; `SMITHSONIAN_API_KEY` only to `api.si.edu` and
   redacted from errors; three query forms, the 3D filter inside the query first). Literal-match
   sources try phrases, then single meaningful words. Models over the triangle budget but under
-  10x are kept and marked; a best match that is only over budget is `needs_simplifying` (pending
-  for #113), not dropped; `--max-triangles` overrides the budget for a run. Per asset: up to 30 hits, dropped by
+  10x are kept and marked; the best match over budget is simplified (`normalize.py`) and looked at
+  again by one vision call (`SimplifiedCheck`, source picture vs `simplified.png`), which can refuse it;
+  without pymeshlab it stays `needs_simplifying` and a rerun picks it from the saved ranking;
+  `--max-triangles` overrides the budget for a run. Per asset: up to 30 hits, dropped by
   license / format / budget (counted), a text pass, then one vision call (`CandidateRanking`; images
   through `llm.TrackedLLM`) ranks the thumbnails; the best that fits is fetched, unit-cube scaled and
   budget-checked, else `no_match`. `search_results.json` keeps the ranked top 10 and who chose
@@ -577,9 +590,16 @@ not reused. Built so far:
   `builder_version` and the plan hash as `record_id`; a `needs_review` model is saved only when
   `--only` names it and an earlier run built it (marked reviewed). Project-made models are stored as CC0-1.0 (an assumption
   the owner still has to confirm).
+- **`normalize.py`** (#113): one step for every model the headset gets: simplify if over the
+  triangle budget (pymeshlab quadric edge collapse, keeping texture coordinates, vertex/face colors
+  and shared meshes; up to three passes from the original, never over), textures within 2048 px
+  (opaque ones as JPEG), unit cube, GLB checked with `bundle.inspect_glb`, a picture; each step a
+  provenance `modifications` line. pymeshlab is in `requirements.txt` (Linux also needs
+  `libopengl0` and `libglu1-mesa`); without it, models over budget are reported, never shipped.
 - **`render.py`**: the shared matplotlib renderer (painter's order, right-handed views, never
-  mirrored): `draw()` with the named views `front` / `side` / `top` / `three_quarter`, and the
-  molecule builder's `draw_thumbnail()` / `main_axes()`.
+  mirrored): `draw()` with the named views `front` / `side` / `top` / `three_quarter` (per-face
+  colors from a texture, vertex or face colors, or the material), and the molecule builder's
+  `draw_thumbnail()` / `main_axes()`.
 - **`reuse.py`** (#108): the reuse judge, run before routing on assets with no name or alias
   hit. One LLM call per lab (`ReusePlan`) over a shortlist of reusable entries (whole library
   up to 200, else per-asset word matches): `reuse` an entry of the same kind (a model may add
@@ -592,19 +612,34 @@ not reused. Built so far:
   makes its own for the vision ranker, and a composite run makes two (plan and repair; review),
   so its cost is the sum of both. Per-step records (calls, tokens, cost, retries, served models)
   plus a whole-client tracker summary.
-- **`provision_lab.py`** (#106, #108): the CLI; only `--dry-run` so far. With no library at the
+- **`provision_lab.py`** (#106, #108, #113): the CLI. `--dry-run` plans; without it the **full run**
+  follows the plan with each step on the same run folder, as its own CLI would (build, search,
+  assemble `--from-search`; their stdout under a heading each), then **`package.py`**: per asset
+  what it became, from the steps' results files (`library`/`shape`/`ui`/`built`/`found`/`assembled`
+  done; `needs_review` a composite shipped unreviewed; `failed`/`not_run`/`needs_simplifying` retry;
+  `no_match`/`unsupported` (texture draw/generate)/`flagged`/`unplanned` placeholders), the lab
+  rewritten by `rewrite_lab.rewrite_run` with the provided files (shipped under the lab's own
+  names), 0-1 colors converted, `<Name>Lab/` with `Models/`, `Textures/` (moon maps included),
+  `CREDITS.txt` and the JSON, zipped and validated (only placeholders may be missing). The
+  manifest's `run` part holds run status (`complete` / `needs_review` / `incomplete` / `invalid` /
+  `failed`; the plan's `status` stays `planned`), settings, step exit codes, the bundle record,
+  cost per step and `runs`. `--resume` reruns with the saved settings (each step skips what it
+  decided: `build_assets` keeps same-input same-version builds); `--bundle FOLDER` adds to an
+  existing bundle (narration's; its JSON, kept in `<run>/bundle_source/`, is what is rewritten);
+  `--save` stores results in the library. With no library at the
   default location it falls back to the seed list's built-ins; a broken library, or a
   `--library` / `$ARLEM_ASSET_LIBRARY` path with none, is an error. Assets are keyed by kind and name (a model and a
   texture can share a name). No call and no key when the library has everything. Writes
   `provisioning_manifest.json` (library identity, routing record with cost, served models,
   transient retries and reask restarts, per-asset status and plan; anything merged into a
   flagged asset is flagged too).
-- **`smoke_test.py`**: offline (mock download server, throwaway library, fake LLM, the
+- **`smoke_test.py`**: offline (mock download server, throwaway library, fake LLM, the full run end to end, the
   real client against a mock Anthropic server, the molecule builder against a mock
   PubChem, the structure builders against a mock PDB and COD, search against mock Poly Haven / GitHub / NASA servers with a fake vision
   ranker, the composite builder with a fake plan and review LLM plus the real client
   against a mock Anthropic server, and the shapes, their seeding and the lab rewrite with a fake
-  text writer, on every wave-2 lab; never the real library).
+  text writer, on every wave-2 lab, and normalizing (simplify with textures, colors and instancing;
+  search's simplify step and its vision check); never the real library).
 
 
 

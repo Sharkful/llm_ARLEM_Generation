@@ -10,6 +10,11 @@ instructor[anthropic]==1.17.0
 # and VoiceConfig.voice, first in google-genai 2.25.0. instructor's extra only asks for
 # >=1.5.0, so an older install would otherwise be kept.
 google-genai>=2.25.0
+# openai below 3: openai 3 replaced httpx with httpx2 and refuses the httpx.Timeout that
+# benchmark.py (GPT clients) and Code/Narration/tts.py (OpenAI voice) pass. instructor
+# allows >=2,<4, so a fresh install would otherwise get 3. Moving to 3 is an upgrade with
+# the #44 gates, like the instructor pin (anthropic 2.x made the same switch).
+openai>=2,<3
 # Provisioning (Code/Provisioning/library.py): texture checks and thumbnails. Already
 # pulled in by matplotlib, listed so the library doesn't depend on that.
 Pillow
@@ -22,6 +27,10 @@ scikit-image   # marching cubes, for the smooth surface of a blend group
 shapely        # outlines of extruded parts (trimesh's extrude_polygon takes a shapely polygon)
 # Provisioning structure builders (Code/Provisioning/macromolecule.py, crystal.py, #114):
 gemmi          # reads Protein Data Bank mmCIF (assemblies, helices, sheets) and COD crystal CIF files
+# Provisioning normalize step (Code/Provisioning/normalize.py, #113): simplifies models over the
+# triangle budget, keeping texture coordinates. Wheels for Windows, macOS and Linux; on Linux it
+# also needs the system libraries libopengl0 and libglu1-mesa (apt).
+pymeshlab
 truststore     # downloads verify certificates with Windows' or macOS's own verifier (library.py)
 python-dotenv
 pyyaml   # lab descriptions (prompt_builder.py), narration glossary (Code/Narration/glossary/)

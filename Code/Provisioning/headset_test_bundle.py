@@ -264,15 +264,7 @@ def beep(seconds: float = 2.0) -> bytes:
     return bytes(out)
 
 
-def credits_block(path_in_bundle: str, entry) -> str:
-    """One CREDITS.txt block (HEADSET_CONTRACT.md, "Credits")."""
-    p = entry.provenance
-    url = p.license_url or library.LICENSE_URLS.get(p.license)
-    return (f"{path_in_bundle}\n"
-            f"  \"{p.title or entry.name}\" by {p.author or 'unknown author'}"
-            f" ({p.page_url or p.source_url})\n"
-            f"  License: {p.license}" + (f" ({url})" if url else "") + "\n"
-            f"  Changes: {'; '.join(p.modifications) if p.modifications else 'none'}\n")
+from package import credits_block  # noqa: E402  (one CREDITS.txt block)
 
 
 # ── Bundle ────────────────────────────────────────────────────────────

@@ -574,8 +574,8 @@ Terms checked before building:
 
 **Scans are big.** The sample's GLBs are 100k and 150k triangles with 4096 px
 textures, 3x the proposed budget (#105). They are kept and ranked, marked for
-simplifying; when one is the best match the asset is `needs_simplifying` until the
-simplify step (#113, pymeshlab, keeping the texture) makes it usable.
+simplifying; the best match is simplified (`normalize.py`, below) and looked at again
+before it is used. Without pymeshlab the asset is `needs_simplifying` until a rerun has it.
 `search_assets.py --max-triangles N` overrides the budget for a run (recorded).
 
 To evaluate before adding: **Objaverse** (about 800,000 Sketchfab-derived objects
@@ -592,7 +592,7 @@ description, the source's own relevance score, notes.
 2. Drop hits outside the license policy (CC-BY also needs an author to credit), in
    formats we can't read, or with a known triangle count over 10x the budget
    (`SIMPLIFY_CEILING`), counted per reason. A model over the budget but under that
-   is kept and marked `needs_simplifying`, so the simplify step (#113) gets its chance.
+   is kept and marked for simplifying (step 5).
 3. A text pass drops obvious mismatches: a hit sharing no word with the asset that
    its source didn't rank as relevant either; the best 10 go on (all of them are kept, so any can be picked).
 4. **One vision call ranks their thumbnails** (`CandidateRanking`, through
@@ -600,11 +600,19 @@ description, the source's own relevance score, notes.
    provider) against the description and must-be-right facts: every candidate once,
    best first, fits or not, a one-line reason. When unsure, it doesn't fit.
 5. Auto-pick: the best candidate that fits is fetched, converted (glTF to GLB; a
-   texture to JPG within 2048 px), centered and scaled to a unit cube, and checked
-   against the triangle budget; if that fails, the next one that fits (up to 3). Fits
-   whose triangle count is already known to be over the budget are never downloaded
-   here and use no try. If the best that fits is only over the budget:
-   `needs_simplifying`, kept as `pending` for #113. Any error in one candidate fails
+   texture to JPG within 2048 px) and normalized (`normalize.py`: simplified if over
+   the triangle budget, textures within 2048 px, centered and scaled to a unit cube,
+   checked with the headset validator's GLB reader); if that fails, the next one that
+   fits (up to 3). **A simplified model is looked at again**: one vision call
+   (`SimplifiedCheck`) sees the source's picture and a render of the simplified model
+   (`simplified.png`, kept beside it) with the description and must-be-right facts, and
+   says whether it still fits; if not, that candidate fails. The record keeps
+   `simplified` (`from`, `to`, `render`, `check`) and `simplify_checks`. Without pymeshlab,
+   fits already known to be over the budget are never downloaded and use no try, and a
+   best fit that is only over the budget is `needs_simplifying` (kept as `pending`); a
+   rerun with pymeshlab installed picks again from the saved ranking (no new search) and
+   simplifies it. A reviewer's `--choose` of an over-budget candidate is simplified with
+   no vision check (`check.by` `reviewer`). Any error in one candidate fails
    that candidate only. The chosen files are built in a staging folder and replace
    `found/<asset>/` only once every check passed, so a failed `--choose` keeps the
    earlier pick and its files. None fits: `no_match` (composite, #112, or a reviewer); all that fit fail:
@@ -1057,7 +1065,31 @@ library grows), auto-pick acceptance in review, cost and time per lab and per as
 and placeholder rate, reported per source model and level, and for the held-out set
 per field (#115).
 
-## Provisioning CLI (#106, #108 built; #113)
+## Normalize (#113, `normalize.py`)
+
+Every model the headset gets passes one step, whatever made it: read with trimesh,
+**simplified** if over the triangle budget (pymeshlab's quadric edge collapse; a
+textured mesh uses the texture-aware variant, so texture coordinates are kept; vertex
+and face colors are kept; a mesh used by several nodes counts once per node and stays
+shared), textures shrunk to 2048 px and opaque ones stored as JPEG, centered and scaled
+to a unit cube, written as a GLB and checked with `bundle.inspect_glb` (the headset
+validator's reader: no problems, within the budget, no texture lost), plus a picture.
+Simplifying aims 3% under the budget, from the original each time, in up to three
+passes: keeping hole edges, letting them move (scans with many holes stop short
+otherwise), then aiming lower by what the second pass missed. It never goes over: what
+can't reach the budget is an error. Each step is a line in the provenance's
+`modifications` ("simplified from 94722 to 29095 triangles with pymeshlab (...)").
+Deterministic for the same input. Search uses it now; builders and composites already
+build within the budget, and the full run applies it to every model it bundles.
+
+pymeshlab has wheels for Windows, macOS and Linux; on Linux it also needs
+`libopengl0` and `libglu1-mesa`. Without it, models within the budget are still
+normalized and models over it are reported, never shipped over.
+
+`python "Code/Provisioning/normalize.py" <model> --out <folder> [--max-triangles N]`
+normalizes one model to check by eye.
+
+## Provisioning CLI (#106, #108, #113 built)
 
 ```
 python "Code/Provisioning/provision_lab.py" <lab_output.json> --dry-run [--no-llm]
@@ -1065,7 +1097,7 @@ python "Code/Provisioning/provision_lab.py" <lab_output.json> --dry-run [--no-ll
     [--model KEY] [--library PATH] [--metrics PATH] [--run-group NAME]
 ```
 
-Built so far (#106, #108): the plan. `--dry-run` is required until #113.
+The plan (#106, #108), `--dry-run`:
 
 - `--dry-run` audits the lab, looks every asset up in the library by name or alias,
   asks the reuse judge about the rest, makes the describe-and-route call for what is
@@ -1107,23 +1139,86 @@ Built so far (#106, #108): the plan. `--dry-run` is required until #113.
   a reviewer with its `review_route` and `review_reason`, or `unplanned`) and the
   plan.
 
-Still to come (#113): the full run.
+### The full run (#113, built)
 
 ```
 python "Code/Provisioning/provision_lab.py" <lab_output.json>
-    [--library PATH] [--model KEY] [--bundle FOLDER] [--run-group NAME] [--overwrite]
-python "Code/Provisioning/provision_lab.py" --resume <run folder> [--overwrite]
+    [--model KEY] [--library PATH] [--run-group NAME] [--save]
+    [--bundle FOLDER | --narrate PROVIDER] [--bundle-name NAME] [--panel auto|cube|panel|quad]
+    [--no-reuse] [--save-aliases]
+python "Code/Provisioning/provision_lab.py" --resume <run folder>
 ```
 
-- `--bundle` adds to an existing bundle folder (e.g. one narration made) instead of
-  starting a new one.
-- `--resume` reruns a folder with its saved settings, skipping finished assets and
-  applying reviewer choices recorded in the manifest.
-- Exit codes: **0** complete and valid; **1** incomplete, failed or invalid (resume
-  it); **2** bad input or environment; **3** complete but `needs_review`
-  (placeholders shipped).
-- One asset failing is recorded and the run continues. HTTP 401/403/404 from an LLM
-  provider stops the run. A source's errors only affect that source's candidates.
+Without `--dry-run`, the plan above is followed by each step on the same run folder,
+run as its own CLI would (their output is printed under a heading per step):
+
+1. **build** (`build_assets.py`): the builder routes. A rerun keeps what an earlier
+   run built from the same input, options and builder version (`--redo` on the
+   stepping-stone CLI builds again).
+2. **search** (`search_assets.py`): the search routes, simplifying the best match
+   over the budget (`normalize.py`); a rerun searches only what is undecided.
+3. **assemble** (`build_composites.py --from-search`): the composite routes and the
+   models search found no match for.
+4. **rewrite and bundle** (`package.py`): per asset what it became, from the steps'
+   results files; a copy of the lab rewritten by `rewrite_lab.rewrite_run` with the
+   made and found files as `provided` (they ship under the lab's own name when it is a
+   valid file name; merged names follow their target; panel text an earlier run of
+   the folder wrote is reused); 0-1 colors converted; then `<Name>Lab/` in the run
+   folder with `Models/<prefab>.glb` (every model the lab names that the headset
+   doesn't build: provided, or a non-built-in library entry such as the thin ring),
+   `Textures/<texture>.jpg` (every texture the lab names, the moon-lab maps
+   included), `CREDITS.txt` (one block per shipped file with a library record) and
+   the lab JSON; zipped and validated. A name nothing provides stays as the lab wrote
+   it: the headset shows a gray cube, and it is the only kind of file allowed to be
+   missing (matched by kind and name). The lab is rewritten into `<run>/bundle_lab/`
+   and checked there first: until it passes, the bundle folder and its zip are left
+   as they were (and so is the manifest's bundle record). A model and a texture with
+   the same name are separate results in every step.
+   A bundle made without narration (no `--bundle`) has no audio, so each clip's
+   `audioClip` is removed from its lab, as narration does for a clip it can't narrate
+   (recorded as `audio_removed`); narrate first and use `--bundle` for a lab with audio.
+
+What each asset became (`run.assets[].status`): `library`, `shape`, `ui`, `built`,
+`found`, `assembled` (done); `needs_review` (a composite shipped although its review
+failed); `failed`, `not_run`, `needs_simplifying` (a resume may still provide it);
+`no_match`, `unsupported` (texture `draw` / `generate`: #118), `flagged`,
+`unplanned` (placeholders, for a reviewer). Merged assets end as their target.
+
+Run status (`run.status`, beside the plan's `status`, which stays `planned`):
+`complete`; `needs_review` (placeholders or an unreviewed model shipped); `incomplete`
+(something a resume may still provide, or the panel text call failed); `invalid` (the
+rewritten lab failed its checks, the bundle failed validation, or it lacks a file
+the run thought it shipped); `failed` (stopped early). The manifest's `run` part
+also records the settings, each step's exit code, the bundle (folder, zip, shipped
+files with their source and license, placeholders, renames, credits, colors
+converted, the validation report), the rewrite, counts, LLM cost per step (the plan's
+cost plus every run's own spend, summed over resumes) and one entry per run of the
+folder (`runs`, each with its exit codes and spend). A step that stops on an
+unexpected error counts as failed (exit 1): the run goes on and is recorded.
+
+- `--save` stores what was built, found and assembled in the library (each step's
+  `--save`).
+- `--narrate PROVIDER` (`gemini` or `openai`) narrates the lab first, with
+  `narrate_lab.py`'s defaults, into `<run>/narration/`, then adds the models to that
+  bundle: one zip with audio and models. The voice key is checked before any paid
+  call; `--resume` resumes the narration too (no clip is voiced again); a narration
+  that doesn't finish leaves the run `incomplete` (exit 1). Its spend is recorded as
+  `narration` beside the LLM costs.
+- `--bundle FOLDER` adds to an existing bundle folder, e.g. one narration made: its
+  lab JSON (with narration's clip names) is the lab rewritten, kept the first time in
+  `<run>/bundle_source/` (with the bundle's own `CREDITS.txt`, kept ahead of the
+  run's blocks) so a rerun rewrites the same source. Only files an earlier run of the
+  same run folder shipped are removed; what narration or another tool put there stays.
+  The zip is written beside that folder.
+- `--resume` reruns a folder with its saved settings; each step skips what it
+  decided before (no LLM call for it), so it retries only what failed or is left.
+- Exit codes: **0** complete; **1** incomplete, invalid or failed (resume it);
+  **2** bad input or environment (also a step stopping on it); **3** needs review.
+- One asset failing is recorded and the run continues. A source's errors only
+  affect that source's candidates.
+
+The smoke test (Part 13) runs it offline end to end. A live run on a wave-2 lab per
+topic and on held-out labs (#115), and a look on the headset, are still owed.
 
 ## Engineering rules (from the repo, not from JW's code)
 

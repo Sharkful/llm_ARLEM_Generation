@@ -315,6 +315,9 @@ class GeminiTTS:
         self.spec, self.voice, self.style, self.types = spec, voice, style, types
         self.time_limit = time_limit
         http_options = types.HttpOptions(
+            # The style field (Part.speech_metadata) exists only in v1beta; google-genai 3.0
+            # made v1 the default, which refuses it (400 "Unknown name speechMetadata").
+            api_version="v1beta",
             base_url=base_url,
             retry_options=types.HttpRetryOptions(attempts=1),  # no SDK retries
             # Milliseconds. httpx applies it to each wait, not the whole request; the

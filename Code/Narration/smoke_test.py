@@ -2030,7 +2030,7 @@ if HAVE_NARRATION:
         path, headers, req = gm.requests[-1]
         part = req["contents"][0]["parts"][0]
         gen = req.get("generationConfig", {})
-        check(path.endswith("/models/gemini-3.8-flash-tts:generateContent")
+        check(path.startswith("/v1beta/") and path.endswith("/models/gemini-3.8-flash-tts:generateContent")
               and part == {"text": "Hello there.", "speechMetadata": {"style": tts.STYLE_INSTRUCTION}}
               and gen.get("responseModalities") == ["AUDIO"]
               # google-genai sends voice_config in snake_case; Google's JSON APIs accept both.

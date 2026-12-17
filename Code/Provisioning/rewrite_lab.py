@@ -1,8 +1,8 @@
 """
 Rewrite a lab's simple-shape and UI-like objects (#109; spec: PROVISIONING.md,
-"Simple shapes" and "UI-like prefabs"). A stepping stone until the full run (#113)
-does this itself: it reads a ``provision_lab.py --dry-run`` manifest and writes a
-**copy** of the lab in which
+"Simple shapes" and "UI-like prefabs"). The full run (``provision_lab.py``, #113)
+calls ``rewrite_run`` with the models and textures it made and found; this CLI reads
+a ``provision_lab.py --dry-run`` manifest and writes a **copy** of the lab in which
 
 - an object whose model the plan routed to ``shape`` names a headset primitive
   shape (``arrowPrimitive``, ...: ``shapes.PRIMITIVE_PREFABS``, the names in
@@ -104,12 +104,16 @@ def _r(x: float) -> float:
 # ── What each asset becomes ───────────────────────────────────────────
 
 
-def asset_decisions(manifest: dict, names: dict[str, str]) -> tuple[dict, list[str]]:
+def asset_decisions(manifest: dict, names: dict[str, str],
+                    provided: Optional[dict] = None) -> tuple[dict, list[str]]:
     """(kind, name key) -> what the plan says its objects become, from a dry-run
     manifest. ``names``: library asset_id -> the name a lab uses for it. A decision is
     ``{"how", "prefab"?, "texture"?, ...}`` with ``how`` one of ``library`` (the entry's
-    name), ``shape``, ``ui`` or ``left`` (another route provides it: #113). Also the
-    problems found (an entry the library no longer has)."""
+    name), ``shape``, ``ui``, ``provided`` (a file the full run made or found for it:
+    ``provided`` maps (kind, name key) to ``{"prefab" or "texture": the name it ships
+    as, "route": ...}``) or ``left`` (nothing provides it). Also the problems found (an
+    entry the library no longer has)."""
+    provided = provided or {}
     problems: list[str] = []
     assets = manifest.get("assets") or []
     by_key = {(a["kind"], name_key(a["name"])): a for a in assets}
@@ -159,6 +163,8 @@ def asset_decisions(manifest: dict, names: dict[str, str]) -> tuple[dict, list[s
         if status == "planned" and plan.get("route") == "ui":
             return {"how": "ui", "description": plan.get("description", ""),
                     "implied_behaviour": plan.get("implied_behaviour")}
+        if (a["kind"], name_key(a["name"])) in provided:
+            return {"how": "provided", **provided[(a["kind"], name_key(a["name"]))]}
         return {"how": "left", "route": plan.get("route") if status in ("planned", "flagged") else status}
 
     return {key: decide(a) for key, a in by_key.items()}, problems
@@ -484,7 +490,8 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
     def count(kind: str, name: str, d: dict, obj_name: str, **fields) -> None:
         rec = per_asset.setdefault((kind, name_key(name)), {
             "name": name, "kind": kind, "how": d["how"], "objects": [],
-            **{k: d[k] for k in ("matched", "asset_id", "shape", "same_as", "texture_id") if d.get(k)}})
+            **{k: d[k] for k in ("matched", "asset_id", "shape", "same_as", "texture_id", "route")
+               if d.get(k)}})
         rec.update(fields)
         rec["objects"].append(obj_name)
 
@@ -495,7 +502,7 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
             objects.append(obj)
             prefab, texture = obj.get("prefab") or "", obj.get("texture") or ""
             d_tex = decisions.get(("texture", name_key(texture))) if texture.strip() else None
-            if d_tex is not None and d_tex.get("texture"):
+            if d_tex is not None and d_tex.get("texture") and d_tex["how"] != "left":
                 obj["texture"] = d_tex["texture"]
                 count("texture", texture, d_tex, obj.get("name", ""), to_texture=d_tex["texture"])
             d = decisions.get(("model", name_key(prefab)))
@@ -504,7 +511,7 @@ def rewrite(lab: dict, decisions: dict, texts: dict[str, PanelText], *, panel_ch
             if d["how"] == "left":
                 left[d.get("route") or "unplanned"] += 1
                 continue
-            if d["how"] in ("library", "shape"):
+            if d["how"] in ("library", "shape", "provided"):
                 fields = {}
                 if d.get("prefab"):
                     obj["prefab"] = fields["to_prefab"] = d["prefab"]
@@ -716,6 +723,22 @@ def draw_preview(record: dict, dest: Path) -> bool:
 # ── CLI ───────────────────────────────────────────────────────────────
 
 
+def _cached_texts(results_path: Path, lab: dict, need_text: list[dict]) -> Optional[dict]:
+    """The panel text an earlier rewrite of this run folder wrote, when it covers every
+    panel that needs text now, for the same lab; else None (ask again)."""
+    if not need_text:
+        return None
+    try:
+        earlier = json.loads(results_path.read_text(encoding="utf-8"))
+        stored = earlier.get("texts") or {}
+        if (earlier.get("source") or {}).get("labId") != lab.get("labId"):
+            return None
+        out = {u["id"]: PanelText.model_validate(stored[u["id"]]) for u in need_text}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return None
+    return out
+
+
 def library_names(library_path: Optional[str]) -> tuple[dict[str, str], dict]:
     """(asset_id -> the name labs use, the library's identity): the library, or, with
     none at the default location, the seed list."""
@@ -782,60 +805,85 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
         return fail(f"{lab_path.name} is lab {lab.get('labId')!r}, but the plan is for "
                     f"{(manifest.get('source') or {}).get('labId')!r}")
 
-    decisions, problems = asset_decisions(manifest, names)
+    code, _ = rewrite_run(run_dir, manifest_path.name, manifest, lab, lab_path, names, identity,
+                          no_llm=args.no_llm, model=args.model, panel=args.panel,
+                          preview=not args.no_preview, call_fn=call_fn)
+    return code
+
+
+def rewrite_run(run_dir: Path, manifest_name: str, manifest: dict, lab: dict, lab_path: Path,
+                names: dict[str, str], identity: dict, *, no_llm: bool = False,
+                model: str = llm.DEFAULT_MODEL, panel: str = "auto", preview: bool = True,
+                call_fn: Optional[llm.CallFn] = None, provided: Optional[dict] = None,
+                out_path: Optional[Path] = None, quiet: bool = False,
+                reuse_texts: bool = False) -> tuple[int, dict]:
+    """Rewrite ``lab`` from the plan and write ``rewrite_results.json`` (and the copy,
+    to ``out_path``, default ``<run>/rewritten/<lab file name>``). The full run (#113)
+    passes ``provided`` (what it made or found), its own ``out_path`` and
+    ``reuse_texts``: panel text an earlier run of the folder wrote for the same panels
+    is reused, not asked for again.
+    Returns (exit code, results); exit 2 when the environment check fails."""
+    say = (lambda *a, **k: None) if quiet else print
+    decisions, problems = asset_decisions(manifest, names, provided)
     for p in problems:
-        print(f"note: {p}")
-    need_text = [u for u in _ui_objects(lab, decisions, args.panel)
+        say(f"note: {p}")
+    need_text = [u for u in _ui_objects(lab, decisions, panel)
                  if not u["own_text"] and not u["clip_text"]]
     texts, text_record, llm_summary = {}, None, None
-    if not args.no_llm:
+    cached = _cached_texts(run_dir / RESULTS, lab, need_text) if reuse_texts else None
+    if cached is not None:
+        texts, text_record = cached, {"cached": True, "calls": 0,
+                                      "note": "the text an earlier run of this folder wrote"}
+    elif not no_llm:
         try:
             if call_fn is None and need_text:
-                llm.check_environment(args.model)
+                llm.check_environment(model)
             elif call_fn is None:
-                llm.model_config_for(args.model)
+                llm.model_config_for(model)
         except KeyError as exc:
-            return fail(exc.args[0])
+            print(f"error: {exc.args[0]}", file=sys.stderr)
+            return 2, {}
         except SystemExit as exc:
-            return fail(f"environment check failed ({exc.code})")
+            print(f"error: environment check failed ({exc.code})", file=sys.stderr)
+            return 2, {}
         if need_text:
-            print(f"writing the text of {len(need_text)} panel(s) with {args.model}...")
-            run_llm = llm.TrackedLLM(args.model, call_fn=call_fn)
+            say(f"writing the text of {len(need_text)} panel(s) with {model}...")
+            run_llm = llm.TrackedLLM(model, call_fn=call_fn)
             texts, text_record = write_texts(run_llm, lab, need_text)
             llm_summary = run_llm.summary()
             if llm_summary and llm_summary.get("served_models"):
                 llm._benchmark().warn_served_model(run_llm.model_config.model_id,
                                                    llm_summary["served_models"])
 
-    new, record = rewrite(lab, decisions, texts, panel_choice=args.panel,
-                          no_text=args.no_llm or bool(text_record and text_record.get("error")))
+    new, record = rewrite(lab, decisions, texts, panel_choice=panel,
+                          no_text=(no_llm and cached is None) or bool(text_record and text_record.get("error")))
     checks = check(lab, new, record)
     check_problems = checks["problems"]
-    out_dir = run_dir / "rewritten"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / lab_path.name
+    out_path = Path(out_path) if out_path else run_dir / "rewritten" / lab_path.name
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     if not check_problems:
         library.write_json_atomic(out_path, new)
     else:   # an earlier run's copy must not pass for this one's
         out_path.unlink(missing_ok=True)
-    preview = None
-    if not args.no_preview and draw_preview(record, run_dir / "preview" / "ui_panels.png"):
-        preview = "preview/ui_panels.png"
+    picture = None
+    if preview and draw_preview(record, run_dir / "preview" / "ui_panels.png"):
+        picture = "preview/ui_panels.png"
 
     by_how = Counter(a["how"] for a in record["assets"])
     results = {
         "tool": "rewrite_lab",
-        "manifest": manifest_path.name,
+        "manifest": manifest_name,
         "status": "failed" if check_problems else "rewritten",
         "source": {"input": _rel(lab_path), "labId": lab.get("labId")},
         "output": None if check_problems else _rel(out_path),
-        "preview": preview,
-        "settings": {"panel": args.panel, "no_llm": args.no_llm,
+        "preview": picture,
+        "settings": {"panel": panel, "no_llm": no_llm,
                      "primitive_prefabs": shapes.PRIMITIVE_PREFABS,
                      "provided_shapes": {s.shape: s.name for s in shapes.PROVIDED.values()},
                      "shape_builder_version": shapes.VERSION},
         "library": identity,
         "text": text_record,
+        "texts": {i: t.model_dump() for i, t in texts.items()},
         "llm": llm_summary,
         "counts": {
             "assets_rewritten": len(record["assets"]),
@@ -861,26 +909,26 @@ def main(argv: Optional[list[str]] = None, *, call_fn: Optional[llm.CallFn] = No
     for a in record["assets"]:
         to = a.get("to_prefab") or a.get("to_texture") or ""
         to = ", ".join(to) if isinstance(to, list) else to
-        print(f"  {a['kind']:7} {a['name'][:32]:32} {a['how']:8} -> {to} ({len(a['objects'])} object(s))")
+        say(f"  {a['kind']:7} {a['name'][:32]:32} {a['how']:8} -> {to} ({len(a['objects'])} object(s))")
     c = results["counts"]
-    print(f"{c['objects_rewritten']} object(s) rewritten; {c['panels']} panel(s) with "
+    say(f"{c['objects_rewritten']} object(s) rewritten; {c['panels']} panel(s) with "
           f"{c['text_children']} text label(s)"
           + (f", {c['text_overflow']} where the text doesn't fit" if c["text_overflow"] else ""))
     if record["review_items"]:
-        print(f"{len(record['review_items'])} object(s) for a reviewer: implied behaviour the lab gave "
+        say(f"{len(record['review_items'])} object(s) for a reviewer: implied behaviour the lab gave "
               f"no component (review_items)")
     if record["images_pending"]:
-        print(f"{len(record['images_pending'])} shape(s) still need an image (a texture search): "
+        say(f"{len(record['images_pending'])} shape(s) still need an image (a texture search): "
               + ", ".join(i["name"] for i in record["images_pending"]))
     if record["left_for_other_routes"]:
-        print("left for other routes: " + ", ".join(f"{n} {r}" for r, n in record["left_for_other_routes"].items()))
+        say("left for other routes: " + ", ".join(f"{n} {r}" for r, n in record["left_for_other_routes"].items()))
     for p in check_problems:
         print(f"error: {p}", file=sys.stderr)
     if text_record and text_record.get("error"):
         print(f"error: the panel text call failed: {text_record['error']}", file=sys.stderr)
-    print(f"results: {_rel(run_dir / RESULTS)}" + (f"; lab: {_rel(out_path)}" if not check_problems else "")
-          + (f"; preview: {_rel(run_dir / preview)}" if preview else ""))
-    return 1 if check_problems or (text_record and text_record.get("error")) else 0
+    say(f"results: {_rel(run_dir / RESULTS)}" + (f"; lab: {_rel(out_path)}" if not check_problems else "")
+          + (f"; preview: {_rel(run_dir / picture)}" if picture else ""))
+    return (1 if check_problems or (text_record and text_record.get("error")) else 0), results
 
 
 if __name__ == "__main__":
