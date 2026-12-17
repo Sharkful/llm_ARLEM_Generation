@@ -436,7 +436,8 @@ manifests and the bundled lab JSON are tracked). JW's `narration_generator/` (br
   `STYLE_INSTRUCTION`).
   - OpenAI `gpt-4o-mini-tts-2025-12-15`/`marin`: PCM over SSE, because only the
     `speech.audio.done` event reports usage.
-  - Gemini `gemini-3.8-flash-tts`/`Charon`: style in `Part.speech_metadata.style`;
+  - Gemini `gemini-3.8-flash-tts`/`Charon`: style in `Part.speech_metadata.style`, which only
+    the `v1beta` API has, so the client asks for it (google-genai 3.0 made `v1` the default);
     raw PCM or WAV accepted, never resampled. Needs `google-genai>=2.25.0` (pinned as a
     floor in `requirements.txt`, because instructor's extra allows >=1.5.0); the CLI
     checks it. `openai` is pinned below 3: openai 3 uses httpx2 and refuses the
