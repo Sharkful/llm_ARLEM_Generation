@@ -1174,6 +1174,9 @@ run as its own CLI would (their output is printed under a heading per step):
    and checked there first: until it passes, the bundle folder and its zip are left
    as they were (and so is the manifest's bundle record). A model and a texture with
    the same name are separate results in every step.
+   A bundle made without narration (no `--bundle`) has no audio, so each clip's
+   `audioClip` is removed from its lab, as narration does for a clip it can't narrate
+   (recorded as `audio_removed`); narrate first and use `--bundle` for a lab with audio.
 
 What each asset became (`run.assets[].status`): `library`, `shape`, `ui`, `built`,
 `found`, `assembled` (done); `needs_review` (a composite shipped although its review

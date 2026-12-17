@@ -4022,7 +4022,8 @@ def part13(tmp: Path) -> None:
                 obj(prefab="moveableSphere", name="wall", texture="brickWall"),
                 obj(prefab="spinnerPrefab", name="spinner"),
             ],
-            "clips": [{"clipName": "c1", "autoAdvance": False, "changeMeaning": "Shows every object of the lab at once.",
+            "clips": [{"clipName": "c1", "audioClip": "c1_voice", "autoAdvance": False,
+                       "changeMeaning": "Shows every object of the lab at once.",
                        "narration": "Here is the helix, the heart, its valve and a gizmo."}]}],
     }
     lab_path = base / "full_run_lab_output.json"
@@ -4119,6 +4120,9 @@ def part13(tmp: Path) -> None:
               and objs["helix"]["color"] == [128, 51, 230, 255] and b["colors_converted"] == 1
               and objs["heart"]["prefab"] == "heartPrefab" and objs["wall"]["texture"] == "brickWall",
               "the bundled lab: shapes and panels rewritten, provided models under their lab names, 0-1 colors converted")
+        check("audioClip" not in out["modules"][0]["clips"][0] and b["audio_removed"] == ["c1_voice"]
+              and "1 clip audio name(s) removed" in text,
+              "a bundle without narration drops its clips' audio names (as narration does), so it validates")
         credits = (folder / bundle.CREDITS_FILE).read_text(encoding="utf-8")
         check("Textures/2k_mars.jpg" in credits and "Solar System Scope" in credits
               and "Models/heartPrefab.glb" in credits and "Tester" in credits and "CC-BY-4.0" in credits

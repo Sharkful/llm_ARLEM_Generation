@@ -349,6 +349,23 @@ def bundle_folder(run_dir: Path, lab: dict, bundle_dir: Optional[Path],
     return folder, source.name, their
 
 
+def drop_missing_audio(lab: dict, folder: Path) -> list[str]:
+    """Remove each clip's ``audioClip`` with no ``Audios/<name>.wav`` in the bundle, as
+    narration does for a clip it can't narrate (NARRATION.md), so the headset never asks
+    for a missing file. Only for a bundle without narration (no ``--bundle``). Returns
+    the names removed."""
+    bundle = _bundle()
+    have = {f.stem for f in (folder / bundle.AUDIO_DIR).glob("*.wav")}
+    dropped = []
+    for module in lab.get("modules") or []:
+        for clip in (module.get("clips") or []) if isinstance(module, dict) else []:
+            name = clip.get("audioClip") if isinstance(clip, dict) else None
+            if isinstance(name, str) and name and name not in have:
+                dropped.append(name)
+                del clip["audioClip"]
+    return dropped
+
+
 def prepare_folder(run_dir: Path, folder: Path, manifest: dict, *, fresh: bool) -> tuple[list[str], str]:
     """Ready the bundle folder once the rewrite has passed: (the files an earlier run
     shipped into it, the credits it had of its own). A fresh bundle is made anew; an
@@ -399,6 +416,7 @@ def finish(run_dir: Path, manifest: dict, lab: dict, lab_path: Path, *, store, n
     colors = bundle.normalize_colors(new)
     previous, base_credits = prepare_folder(run_dir, folder, manifest, fresh=bundle_dir is None)
     shipped = ship(new, folder, found, ship_names, store, previous=previous, base_credits=base_credits)
+    audio_removed = drop_missing_audio(new, folder) if bundle_dir is None else []
     library.write_json_atomic(out_json, new)
     zip_path = bundle.zip_bundle(folder)
     # Every error but a missing file; then the missing files must be exactly the
@@ -410,6 +428,7 @@ def finish(run_dir: Path, manifest: dict, lab: dict, lab_path: Path, *, store, n
     record["bundle"] = {
         "folder": _source(folder), "zip": _source(zip_path), "lab_json": json_name,
         "added_to_existing": bundle_dir is not None, "colors_converted": colors,
+        "audio_removed": audio_removed,
         **shipped,
         "validation": {"ok": report.ok, "complete": report.complete, "errors": report.errors,
                        "warnings": report.warnings, "missing": report.missing,

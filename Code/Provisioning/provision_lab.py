@@ -726,8 +726,10 @@ def _print_run(run: dict) -> None:
     b = run.get("bundle") or {}
     if b:
         v = b.get("validation") or {}
+        audio = (f"{len(b['audio_removed'])} clip audio name(s) removed (no narration, so no audio); "
+                 if b.get("audio_removed") else "")
         print(f"bundle: {b.get('zip')} ({len(b.get('shipped') or [])} file(s) shipped, "
-              f"{len(b.get('missing') or [])} placeholder(s), {b.get('credits', 0)} credit(s); "
+              f"{len(b.get('missing') or [])} placeholder(s), {b.get('credits', 0)} credit(s); {audio}"
               f"validation: {'ok' if v.get('ok') else 'FAILED'})")
         for e in v.get("errors") or []:
             print(f"  error: {e}", file=sys.stderr)
